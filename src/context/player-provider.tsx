@@ -78,7 +78,8 @@ interface PreparedTrack {
   audio: HTMLAudioElement;
   url: string | null;
   thumbnail?: Blob;
-  reportedReady: boolean;
+  status: "pending" | "ready" | "failed";
+  attempt: 1 | 2;
 }
 
 interface PlaybackAudioSession {
@@ -628,12 +629,17 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     if (!song) return;
 
     const previous = preparedTrack.current;
-    if (previous?.playlist === playlist && previous.index === index) return;
+    let attempt: PreparedTrack["attempt"] = 1;
+    if (previous?.playlist === playlist && previous.index === index && previous.videoId === song.videoId) {
+      if (snapshot.customPlaylistId || previous.status !== "failed" || previous.attempt === 2) return;
+      attempt = 2;
+      recordPlaybackEvent(`Reintento de precarga · pista=${getDiagnosticTrackId(song.videoId)}`);
+    }
     discardPreparedTrack();
 
     const reserve = audio === audioElements[0] ? audioElements[1] : audioElements[0];
     const prepared: PreparedTrack = {
-      playlist, index, videoId: song.videoId, audio: reserve, url: null, reportedReady: false,
+      playlist, index, videoId: song.videoId, audio: reserve, url: null, status: "pending", attempt,
     };
     preparedTrack.current = prepared;
 
@@ -641,6 +647,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       if (preparedTrack.current !== prepared) return;
       const track = getDiagnosticTrackId(song.videoId);
       if (!url) {
+        prepared.status = "failed";
         recordPlaybackEvent(`Error de precarga · pista=${track} · sin URL`);
         return;
       }
@@ -676,6 +683,10 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
         setCurrentTime(audio.currentTime);
         if (!audio.paused && Date.now() - lastSavedAt.current >= 5000) {
           savePlaybackSnapshot();
+        }
+        const prepared = preparedTrack.current;
+        if (!activeCustomPlaylist.current && prepared?.status === "failed" && prepared.attempt === 1) {
+          prepareNextAudio();
         }
         const initialPosition = firstProgressAfterPlaying.current;
         if (initialPosition !== null && !audio.paused && !audio.seeking && audio.currentTime > initialPosition) {
@@ -750,11 +761,15 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
         // Al terminar una pista, el navegador emite pause antes de ended.
         // ended decide si la sesión debe avanzar o quedar en pausa.
         if (!audio.paused || audio.ended) return;
-        recordPlaybackEvent("pause");
+        recordPlaybackEvent(`pause · posición=${formatDiagnosticSeconds(audio.currentTime)}`);
         setIsPlaying(trackTransition.current?.shouldPlay ?? false);
         savePlaybackSnapshot();
         syncMediaPlaybackState();
         syncMediaPositionState();
+      };
+      const handleBuffering = ({ type }: Event) => {
+        if (debugEventsRef.current === null) return;
+        recordPlaybackEvent(`${type} · posición=${formatDiagnosticSeconds(audio.currentTime)} · readyState=${audio.readyState}`);
       };
       const handleSeeked = () => {
         if (!trackTransition.current || trackTransition.current.source) {
@@ -767,7 +782,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
         const transition = trackTransition.current;
         const error = audio.error;
         if (!error) return;
-        recordPlaybackEvent(`error de audio · código=${error.code}`);
+        recordPlaybackEvent(`error de audio · código=${error.code} · posición=${formatDiagnosticSeconds(audio.currentTime)}`);
         if (handleRemoteFailure(audio) || !transition?.source) return;
         console.error("Failed to load audio:", error);
         const failure = error.code === MediaError.MEDIA_ERR_SRC_NOT_SUPPORTED
@@ -785,6 +800,8 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
         ended: handleEnded,
         play: handlePlay,
         playing: handlePlaying,
+        waiting: handleBuffering,
+        stalled: handleBuffering,
         pause: handlePause,
         error: handleError,
       };
@@ -804,11 +821,12 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
         const track = getDiagnosticTrackId(prepared.videoId);
         if (event.type === "error" && audio.error) {
           recordPlaybackEvent(`Error de precarga · pista=${track} · código=${audio.error.code}`);
+          prepared.status = "failed";
           prepared.url = null;
           releaseAudioSource(audio);
-        } else if (event.type === "canplay" && !prepared.reportedReady &&
+        } else if (event.type === "canplay" && prepared.status === "pending" &&
             audio.readyState >= audio.HAVE_FUTURE_DATA) {
-          prepared.reportedReady = true;
+          prepared.status = "ready";
           recordPlaybackEvent(`Audio precargado listo · pista=${track}`);
         }
       };
@@ -931,12 +949,13 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       const audio = activeAudio.current;
       const prepared = preparedTrack.current;
       const preparedUrl = prepared?.url;
+      const preparedHasBuffer = prepared && prepared.audio.readyState >= prepared.audio.HAVE_FUTURE_DATA;
       // En segundo plano, usa la fuente asignada aunque siga cargando.
       const usePreparedAudio = resumeAt === null && prepared && preparedUrl &&
         prepared.playlist === queueTarget?.playlist && prepared.index === queueTarget.index &&
         prepared.videoId === song.videoId && prepared.audio.getAttribute("src") === preparedUrl &&
         !prepared.audio.error &&
-        (autoAdvance === "background" || prepared.audio.readyState >= prepared.audio.HAVE_FUTURE_DATA);
+        (autoAdvance === "background" || preparedHasBuffer);
       if (usePreparedAudio) {
         preparedTrack.current = null;
       } else {
@@ -1014,7 +1033,13 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       const urlState = cachedUrl || usePreparedAudio ? "lista" : requestPending ? "pendiente" : "sin solicitar";
       recordPlaybackEvent(`Cambio de pista · ${autoAdvance ?? "manual"} · URL ${urlState}`);
       if (usePreparedAudio) {
-        loadTrack(preparedUrl, prepared.audio, prepared.thumbnail);
+        if (!local && autoAdvance === "background" && !preparedHasBuffer) {
+          recordPlaybackEvent(`Cambio en el mismo elemento · pista=${getDiagnosticTrackId(song.videoId)} · precarga readyState=${prepared.audio.readyState}`);
+          loadTrack(preparedUrl);
+          releaseAudioSource(prepared.audio);
+        } else {
+          loadTrack(preparedUrl, prepared.audio, prepared.thumbnail);
+        }
       } else {
         if (autoAdvance && queueTarget) {
           recordPlaybackEvent(`Cambio sin audio precargado · pista=${getDiagnosticTrackId(song.videoId)}`);
