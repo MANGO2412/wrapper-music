@@ -931,10 +931,12 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       const audio = activeAudio.current;
       const prepared = preparedTrack.current;
       const preparedUrl = prepared?.url;
+      // En segundo plano, usa la fuente asignada aunque siga cargando.
       const usePreparedAudio = resumeAt === null && prepared && preparedUrl &&
         prepared.playlist === queueTarget?.playlist && prepared.index === queueTarget.index &&
         prepared.videoId === song.videoId && prepared.audio.getAttribute("src") === preparedUrl &&
-        !prepared.audio.error && prepared.audio.readyState >= prepared.audio.HAVE_FUTURE_DATA;
+        !prepared.audio.error &&
+        (autoAdvance === "background" || prepared.audio.readyState >= prepared.audio.HAVE_FUTURE_DATA);
       if (usePreparedAudio) {
         preparedTrack.current = null;
       } else {
@@ -982,7 +984,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
         const track = getDiagnosticTrackId(song.videoId);
         setMediaPositionState();
         if (preloadedAudio) {
-          recordPlaybackEvent(`Cambio con audio precargado · pista=${track}`);
+          recordPlaybackEvent(`Cambio con audio precargado · pista=${track} · readyState=${preloadedAudio.readyState}`);
           preloadedAudio.loop = audio.loop;
           playingAudio.current = null;
           audioSourceVersion.current++;
