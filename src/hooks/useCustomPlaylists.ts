@@ -1,0 +1,49 @@
+import { useEffect, useState, useSyncExternalStore } from "react";
+import { useLiveQuery } from "dexie-react-hooks";
+
+import { customPlaylistService, FAVORITES_ID } from "@/service/customPlaylist";
+
+export function usePlaylistCatalog() {
+  return usePlaylistQuery(async () => {
+    const playlists = await customPlaylistService.list();
+    return playlists.sort((a, b) => Number(b.id === FAVORITES_ID) - Number(a.id === FAVORITES_ID)
+      || a.created_at.getTime() - b.created_at.getTime());
+  });
+}
+
+export function usePlaylistQuery<T>(read: () => Promise<T>, key?: string) {
+  const result = useLiveQuery(async () => {
+    try {
+      return { key, data: await read(), error: null };
+    } catch {
+      return { key, data: undefined, error: "No se pudieron leer las playlists de este dispositivo." };
+    }
+  }, [key]);
+  return result?.key === key ? result : undefined;
+}
+
+export function usePlaylistDownloads() {
+  return useSyncExternalStore(
+    customPlaylistService.subscribeToDownloads,
+    customPlaylistService.getDownloads,
+  );
+}
+
+export function usePlaylistThumbnail(videoId: string | undefined) {
+  const thumbnail = useLiveQuery(async () => {
+    if (!videoId) return undefined;
+    const media = await customPlaylistService.getMedia(videoId).catch(() => undefined);
+    return { videoId, blob: media?.thumbnail };
+  }, [videoId]);
+  const blob = thumbnail?.videoId === videoId ? thumbnail?.blob : undefined;
+  const [preview, setPreview] = useState<{ blob: Blob; videoId: string; url: string }>();
+
+  useEffect(() => {
+    if (!videoId || !blob) return;
+    const url = URL.createObjectURL(blob);
+    setPreview({ blob, videoId, url });
+    return () => URL.revokeObjectURL(url);
+  }, [blob, videoId]);
+
+  return preview && preview.videoId === videoId && preview.blob === blob ? preview.url : undefined;
+}
