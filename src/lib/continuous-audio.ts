@@ -31,8 +31,8 @@ interface PreparedAudio {
 }
 
 export function supportsContinuousAudio() {
-  return __CONTINUOUS_AUDIO_PREVIEW__ &&
-    new URLSearchParams(window.location.search).get("continuousPlayback") === "1" &&
+  return __CONTINUOUS_AUDIO_BUILD__ &&
+    new URLSearchParams(window.location.search).get("continuousPlayback") !== "0" &&
     typeof MediaSource !== "undefined" && typeof AbortSignal.any === "function" &&
     MediaSource.isTypeSupported(AAC_MP4);
 }
