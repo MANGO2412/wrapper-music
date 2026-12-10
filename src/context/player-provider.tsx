@@ -31,6 +31,8 @@ import {
 import { getSongPlaylist } from "@/service/songPlaylist";
 import { getSongPlaybackFailure, getSongStream } from "@/service/songStream";
 import { customPlaylistService } from "@/service/customPlaylist";
+import { ContinuousAudio, supportsContinuousAudio, type ContinuousQueue } from "@/lib/continuous-audio";
+import { fetchAndCacheImage } from "@/lib/imageCache";
 import {
   PLAYBACK_DEBUG_KEY,
   PLAYBACK_SESSION_KEY,
@@ -86,6 +88,12 @@ interface PlaybackAudioSession {
   type: string;
 }
 
+interface StartTrackOptions {
+  isRetry?: boolean;
+  direct?: boolean;
+  shouldPlay?: boolean;
+}
+
 const localAudioUrls = new WeakMap<HTMLAudioElement, string>();
 
 function revokeLocalAudioUrl(audio: HTMLAudioElement) {
@@ -123,11 +131,35 @@ const LOCAL_ARTWORK_FALLBACK: MediaImage = {
   type: "image/png",
 };
 
+interface CachedArtwork {
+  image?: MediaImage;
+  ready: Promise<MediaImage | undefined>;
+}
+
+function artworkSource(src: string): MediaImage | undefined {
+  if (!src) return;
+  try {
+    const url = new URL(src, document.baseURI);
+    if (!["http:", "https:", "blob:", "data:"].includes(url.protocol)) return;
+    const type = /^data:(image\/[\w.+-]+)[;,]/i.exec(src)?.[1];
+    return { src: url.href, ...(type && { type }) };
+  } catch {
+    return undefined;
+  }
+}
+
 function setMediaPositionState(state?: MediaPositionState) {
   const mediaSession = navigator.mediaSession;
   if (typeof mediaSession?.setPositionState !== "function") return false;
   mediaSession.setPositionState(state);
   return true;
+}
+
+function trackTiming(audio: HTMLAudioElement, continuous: ContinuousAudio | null) {
+  const range = continuous?.current;
+  if (!range) return { position: audio.currentTime, duration: audio.duration, start: 0 };
+  const duration = range.end - range.start;
+  return { position: Math.min(duration, Math.max(0, audio.currentTime - range.start)), duration, start: range.start };
 }
 
 /**
@@ -144,7 +176,13 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   const activeAudio = useRef<HTMLAudioElement>(audioElements[0]);
   const playingAudio = useRef<HTMLAudioElement | null>(null);
   const preparedTrack = useRef<PreparedTrack | null>(null);
+  const [continuousEnabled] = useState(supportsContinuousAudio);
+  const continuous = useRef<ContinuousAudio | null>(null);
+  const remoteQueue = useRef<ContinuousQueue | undefined>(undefined);
+  const recoverContinuous = useRef<(session: ContinuousAudio, position?: number, shouldPlay?: boolean) => void>(() => {});
   const localArtworkUrl = useRef<string | null>(null);
+  const remoteArtwork = useRef(new Map<string, CachedArtwork>());
+  const refreshRemoteArtwork = useRef<(() => void) | null>(null);
 
   // Estados expuestos a la UI.
   const [isPlaying, setIsPlaying] = useState(false);
@@ -245,11 +283,12 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     const sourceMatches = (!transition || transition.source !== null) &&
       loadedVideoId.current === snapshot.track.videoId &&
       audio.readyState >= audio.HAVE_METADATA;
-    const position = sourceMatches && Number.isFinite(audio.currentTime)
-      ? audio.currentTime
+    const timing = trackTiming(audio, continuous.current);
+    const position = sourceMatches && Number.isFinite(timing.position)
+      ? timing.position
       : snapshot.position;
-    const duration = sourceMatches && Number.isFinite(audio.duration)
-      ? audio.duration
+    const duration = sourceMatches && Number.isFinite(timing.duration)
+      ? timing.duration
       : snapshot.duration;
     const next = { ...snapshot, position, duration };
     snapshotRef.current = next;
@@ -347,7 +386,8 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
 
   const syncMediaPositionState = useCallback(() => {
     const audio = activeAudio.current;
-    const { currentTime, duration, playbackRate, readyState } = audio;
+    const { playbackRate, readyState } = audio;
+    const { position: currentTime, duration } = trackTiming(audio, continuous.current);
     if (
       readyState < audio.HAVE_METADATA ||
       !Number.isFinite(duration) || duration <= 0 ||
@@ -372,9 +412,38 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     }
   }, [recordPlaybackEvent]);
 
+  const prepareArtwork = useCallback((thumbnail?: string) => {
+    const original = artworkSource(thumbnail ?? "");
+    if (!original) return;
+    const cache = remoteArtwork.current;
+    const existing = cache.get(original.src);
+    if (existing) return existing;
+
+    const large = original.src.replace("w60-h60", "w300-h300");
+    const ready = (async () => {
+      const preferred = artworkSource(await fetchAndCacheImage(large));
+      const image = preferred?.type ? preferred : large !== original.src
+        ? artworkSource(await fetchAndCacheImage(original.src)) : undefined;
+      return image?.type ? image : undefined;
+    })().catch(() => undefined);
+    const entry: CachedArtwork = { ready };
+    void ready.then((image) => {
+      if (image) entry.image = image;
+      else if (cache.get(original.src) === entry) cache.delete(original.src);
+    });
+
+    if (cache.size >= 8) {
+      const oldest = cache.keys().next().value;
+      if (oldest) cache.delete(oldest);
+    }
+    cache.set(original.src, entry);
+    return entry;
+  }, []);
+
   // null means local media without a thumbnail. undefined uses the stream artwork.
   const publishMediaMetadata = useCallback((source: AudioSource | null, localThumbnail?: Blob | null) => {
     if (!navigator.mediaSession || typeof MediaMetadata !== "function") return;
+    refreshRemoteArtwork.current = null;
 
     let artworkUrl: string | null = null;
     const metadata = source ? new MediaMetadata({
@@ -384,23 +453,46 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     }) : null;
 
     if (metadata) {
+      const fallback = {
+        ...LOCAL_ARTWORK_FALLBACK,
+        src: new URL(LOCAL_ARTWORK_FALLBACK.src, document.baseURI).href,
+      };
       try {
         if (localThumbnail !== undefined) {
           if (localThumbnail?.size) artworkUrl = URL.createObjectURL(localThumbnail);
           metadata.artwork = [artworkUrl
             ? { src: artworkUrl, type: localThumbnail?.type || undefined }
-            : LOCAL_ARTWORK_FALLBACK];
-        } else if (source?.audioThumbnail) {
-          metadata.artwork = [{
-            src: source.audioThumbnail.replace("w60-h60", "w300-h300"),
-            sizes: "300x300",
-            type: "image/jpeg",
-          }];
+            : fallback];
+        } else {
+          const cached = prepareArtwork(source?.audioThumbnail);
+          const original = artworkSource(source?.audioThumbnail?.replace("w60-h60", "w300-h300") ?? "");
+          const fallbackCache = prepareArtwork(fallback.src);
+          const fallbackImage = fallbackCache?.image ?? fallback;
+          const currentArtwork = cached?.image ?? original;
+          metadata.artwork = currentArtwork && currentArtwork.src !== fallbackImage.src
+            ? [currentArtwork, fallbackImage] : [fallbackImage];
+
+          const applyCover = (entry?: CachedArtwork) => {
+            void entry?.ready.then((image) => {
+              if (!image || navigator.mediaSession.metadata !== metadata || image.src === metadata.artwork[0]?.src) return;
+              const backup = fallbackCache?.image ?? fallback;
+              metadata.artwork = image.src === backup.src ? [image] : [image, backup];
+            });
+          };
+          applyCover(cached);
+          refreshRemoteArtwork.current = () => applyCover(prepareArtwork(source?.audioThumbnail));
+          void fallbackCache?.ready.then((cachedFallback) => {
+            if (!cached?.image && cachedFallback && navigator.mediaSession.metadata === metadata &&
+                !metadata.artwork[0]?.src.startsWith("data:")) {
+              metadata.artwork = original && original.src !== fallback.src
+                ? [original, cachedFallback] : [cachedFallback];
+            }
+          });
         }
       } catch (error) {
         if (artworkUrl) URL.revokeObjectURL(artworkUrl);
         artworkUrl = null;
-        if (localThumbnail !== undefined) metadata.artwork = [LOCAL_ARTWORK_FALLBACK];
+        metadata.artwork = [fallback];
         console.warn("Failed to set MediaSession artwork:", error);
       }
     }
@@ -408,6 +500,14 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     navigator.mediaSession.metadata = metadata;
     if (localArtworkUrl.current) URL.revokeObjectURL(localArtworkUrl.current);
     localArtworkUrl.current = artworkUrl;
+  }, [prepareArtwork]);
+
+  useEffect(() => {
+    const refresh = () => {
+      if (!document.hidden) refreshRemoteArtwork.current?.();
+    };
+    document.addEventListener("visibilitychange", refresh);
+    return () => document.removeEventListener("visibilitychange", refresh);
   }, []);
 
   const failTrackTransition = useCallback(
@@ -516,6 +616,19 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
           if (!isCurrentAttempt()) return;
           const name = error instanceof DOMException ? error.name : "Error";
           recordPlaybackEvent(`play() rechazado · ${name}`);
+          const session = continuous.current;
+          if (session) {
+            if (name === "NotAllowedError") {
+              transition.shouldPlay = false;
+              transition.playAttempt = null;
+              setIsPlaying(false);
+              syncMediaPlaybackState();
+              savePlaybackSnapshot();
+            } else {
+              recoverContinuous.current(session);
+            }
+            return;
+          }
           if (name === "NotSupportedError" && handleRemoteFailure(audio)) return;
           console.error("Failed to play audio:", error);
           const failure = name === "NotAllowedError"
@@ -530,6 +643,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       failTrackTransition,
       handleRemoteFailure,
       recordPlaybackEvent,
+      savePlaybackSnapshot,
       syncMediaPlaybackState,
       syncMediaPositionState,
     ],
@@ -541,10 +655,17 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       if (trackTransition.current && !trackTransition.current.source) return;
       if (!Number.isFinite(seconds)) return;
       if (audio.readyState < audio.HAVE_METADATA) return;
-      if (!Number.isFinite(audio.duration) || audio.duration <= 0) return;
+      const { start, duration } = trackTiming(audio, continuous.current);
+      if (!Number.isFinite(duration) || duration <= 0) return;
 
-      audio.currentTime = Math.min(audio.duration, Math.max(0, seconds));
-      setCurrentTime(audio.currentTime);
+      const position = Math.min(duration, Math.max(0, seconds));
+      const session = continuous.current;
+      if (session && !session.isBuffered(start + position)) {
+        recoverContinuous.current(session, position);
+        return;
+      }
+      audio.currentTime = start + position;
+      setCurrentTime(position);
       syncMediaPositionState();
       if (audio.paused) savePlaybackSnapshot();
     },
@@ -556,7 +677,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     (value: number) => {
       if (!Number.isFinite(value)) return;
       const percent = Math.min(100, Math.max(0, value));
-      seekToTime((percent / 100) * activeAudio.current.duration);
+      seekToTime((percent / 100) * trackTiming(activeAudio.current, continuous.current).duration);
     },
     [seekToTime],
   );
@@ -617,7 +738,104 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     if (prepared) releaseAudioSource(prepared.audio);
   }, []);
 
+  const discardContinuousAudio = useCallback(() => {
+    const session = continuous.current;
+    if (!session) return;
+    continuous.current = null;
+    const audio = activeAudio.current;
+    if (audio.getAttribute("src") === session.url) releaseAudioSource(audio);
+    session.dispose();
+  }, []);
+
+  const fillContinuousAudio = useCallback((session: ContinuousAudio) => {
+    if (continuous.current !== session || session.filling || session.finished || !session.last) return;
+    session.filling = true;
+
+    void (async () => {
+      try {
+        const { current, queue, last } = session;
+        if (current && queue && last) {
+          for (let offset = last.offset + 1; offset <= current.offset + 2; offset++) {
+            const next = queue.playlist[queue.index + offset];
+            if (next) {
+              prepareArtwork(next.song.thumbnail);
+              session.prefetch(offset, next.song, () => resolveStreamUrl(next.song));
+            }
+          }
+        }
+        await session.evictPlayed(activeAudio.current.currentTime);
+        while (continuous.current === session) {
+          const { current, last, queue } = session;
+          const time = activeAudio.current.currentTime;
+          if (!await session.fillBuffer(time) || continuous.current !== session) return;
+          if (!current || !last || !queue) return;
+          const next = queue.playlist[queue.index + last.offset + 1];
+          if (!next) {
+            session.finish();
+            return;
+          }
+          if (last.offset - current.offset >= 2) return;
+
+          const offset = last.offset + 1;
+          session.prefetch(offset, next.song, () => resolveStreamUrl(next.song));
+          await session.appendPrefetched(offset, time);
+          if (continuous.current === session) {
+            recordPlaybackEvent(`MediaSource · pista en búfer · pista=${getDiagnosticTrackId(next.song.videoId)}`);
+          }
+        }
+      } catch (error) {
+        if (continuous.current !== session) return;
+        const reason = error instanceof Error ? error.name : "Error";
+        recordPlaybackEvent(`MediaSource · error de precarga · ${reason}`);
+        if (session.hasUnappendedAudio) {
+          recoverContinuous.current(session);
+          return;
+        }
+        session.failedNext = true;
+        try {
+          session.finish();
+        } catch {
+          recoverContinuous.current(session);
+        }
+      } finally {
+        session.filling = false;
+      }
+    })();
+  }, [prepareArtwork, recordPlaybackEvent, resolveStreamUrl]);
+
+  const syncContinuousTrack = useCallback((audio: HTMLAudioElement) => {
+    const session = continuous.current;
+    const range = session?.rangeAt(audio.currentTime);
+    if (!session || !range || range === session.current || !session.queue) return;
+
+    session.current = range;
+    const { song } = range;
+    const index = session.queue.index + range.offset;
+    const { position, duration } = trackTiming(audio, session);
+    loadedVideoId.current = song.videoId;
+    const snapshot = snapshotRef.current;
+    if (snapshot) snapshotRef.current = { ...snapshot, track: song, index, position, duration, finished: false };
+    setCurrentTrack(song);
+    setCurrentTrackIndex(index);
+    setDuration(duration);
+    setCurrentTime(position);
+    setIsFinish(false);
+    publishMediaMetadata({
+      audioSrc: session.url,
+      audioTitle: song.title,
+      audioArtist: getArtistNames(song),
+      audioAlbum: song.album?.title,
+      audioThumbnail: song.thumbnail,
+    });
+    recordPlaybackEvent(`MediaSource · avance continuo · pista=${getDiagnosticTrackId(song.videoId)} · índice=${index}`);
+    syncMediaPlaybackState();
+    syncMediaPositionState();
+    savePlaybackSnapshot();
+    fillContinuousAudio(session);
+  }, [fillContinuousAudio, publishMediaMetadata, recordPlaybackEvent, savePlaybackSnapshot, syncMediaPlaybackState, syncMediaPositionState]);
+
   const prepareNextAudio = useCallback(() => {
+    if (continuous.current) return;
     const audio = activeAudio.current;
     const snapshot = snapshotRef.current;
     if (playingAudio.current !== audio || audio.paused || audio.ended || audio.loop ||
@@ -627,6 +845,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     const index = currentIndex + 1;
     const song = playlist[index]?.song;
     if (!song) return;
+    if (!snapshot.customPlaylistId) prepareArtwork(song.thumbnail);
 
     const previous = preparedTrack.current;
     let attempt: PreparedTrack["attempt"] = 1;
@@ -670,17 +889,24 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       if (url) load(url);
       else void resolveStreamUrl(song).then(load);
     }
-  }, [audioElements, discardPreparedTrack, recordPlaybackEvent, resolveStreamUrl]);
+  }, [audioElements, discardPreparedTrack, prepareArtwork, recordPlaybackEvent, resolveStreamUrl]);
 
   // Los eventos de reproducción solo modifican el estado del elemento activo.
   useEffect(() => {
     const bindAudioEvents = (audio: HTMLAudioElement) => {
       const handleTimeUpdate = () => {
+        syncContinuousTrack(audio);
         if (performance.now() - lastMediaPositionAt.current >= 1000) {
           syncMediaPositionState();
         }
         if (trackTransition.current && !trackTransition.current.source) return;
-        setCurrentTime(audio.currentTime);
+        const session = continuous.current;
+        const timing = trackTiming(audio, session);
+        setCurrentTime(timing.position);
+        if (session) {
+          setDuration(timing.duration);
+          fillContinuousAudio(session);
+        }
         if (!audio.paused && Date.now() - lastSavedAt.current >= 5000) {
           savePlaybackSnapshot();
         }
@@ -696,6 +922,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       };
 
       const handleLoadedMetadata = (event: Event) => {
+        if (continuous.current) return;
         if (trackTransition.current && !trackTransition.current.source) return;
         recordAudioDuration(event.type === "loadedmetadata" ? "loadedmetadata" : "durationchange", audio);
         const resumeAt = trackTransition.current?.resumeAt;
@@ -710,6 +937,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       };
 
       const handleEnded = () => {
+        syncContinuousTrack(audio);
         if (debugEventsRef.current !== null) {
           const track = getDiagnosticTrackId(loadedVideoId.current ?? "");
           recordPlaybackEvent(`ended · fin=${audio.ended} · pausa solicitada=${pauseRequested.current} · transición=${trackTransition.current !== null} · pista=${track} · posición final=${formatDiagnosticSeconds(audio.currentTime)} · duración=${formatDiagnosticSeconds(audio.duration)}`);
@@ -724,7 +952,8 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
         setIsFinish(true);
         // Auto-next: al terminar (sin loop, que no dispara "ended") avanza a la
         // siguiente pista de la cola. Si no hay siguiente, queda en isFinish.
-        if (!pauseRequested.current) {
+        const session = continuous.current;
+        if (!pauseRequested.current && (!session || session.failedNext)) {
           advanceTrackRef.current(document.hidden ? "background" : "foreground");
         }
         if (!trackTransition.current && snapshotRef.current) {
@@ -761,6 +990,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
         // Al terminar una pista, el navegador emite pause antes de ended.
         // ended decide si la sesión debe avanzar o quedar en pausa.
         if (!audio.paused || audio.ended) return;
+        syncContinuousTrack(audio);
         recordPlaybackEvent(`pause · posición=${formatDiagnosticSeconds(audio.currentTime)}`);
         setIsPlaying(trackTransition.current?.shouldPlay ?? false);
         savePlaybackSnapshot();
@@ -772,8 +1002,9 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
         recordPlaybackEvent(`${type} · posición=${formatDiagnosticSeconds(audio.currentTime)} · readyState=${audio.readyState}`);
       };
       const handleSeeked = () => {
+        syncContinuousTrack(audio);
         if (!trackTransition.current || trackTransition.current.source) {
-          setCurrentTime(audio.currentTime);
+          setCurrentTime(trackTiming(audio, continuous.current).position);
           if (audio.paused) savePlaybackSnapshot();
         }
         syncMediaPositionState();
@@ -783,6 +1014,10 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
         const error = audio.error;
         if (!error) return;
         recordPlaybackEvent(`error de audio · código=${error.code} · posición=${formatDiagnosticSeconds(audio.currentTime)}`);
+        if (continuous.current) {
+          recoverContinuous.current(continuous.current);
+          return;
+        }
         if (handleRemoteFailure(audio) || !transition?.source) return;
         console.error("Failed to load audio:", error);
         const failure = error.code === MediaError.MEDIA_ERR_SRC_NOT_SUPPORTED
@@ -844,7 +1079,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     return () => {
       for (const remove of removeListeners) remove();
     };
-  }, [audioElements, failTrackTransition, handleRemoteFailure, prepareNextAudio, recordAudioDuration, recordPlaybackEvent, savePlaybackSnapshot, syncMediaPlaybackState, syncMediaPositionState]);
+  }, [audioElements, failTrackTransition, fillContinuousAudio, handleRemoteFailure, prepareNextAudio, recordAudioDuration, recordPlaybackEvent, savePlaybackSnapshot, syncContinuousTrack, syncMediaPlaybackState, syncMediaPositionState]);
 
   /** Carga la cola y la posiciona en la canción seleccionada. */
   const loadPlaylist = useCallback((song: Song, playlistId?: string) => {
@@ -864,8 +1099,21 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     const request = { videoid, playlistId };
     discardPreparedTrack();
     playlistRequestRef.current = request;
+    remoteQueue.current = undefined;
     setCurrentTrackIndex(0);
     setPlaylist([]);
+
+    const setLoadedQueue = (items: PlaylistItem[], index: number) => {
+      const queue = { playlist: items, index };
+      remoteQueue.current = queue;
+      const session = continuous.current;
+      if (session) {
+        session.queue = queue;
+        fillContinuousAudio(session);
+      }
+      setCurrentTrackIndex(index);
+      setPlaylist(items);
+    };
 
     void getSongPlaylist(request)
       .then(({ playlist: items }) => {
@@ -874,16 +1122,16 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
         const seedIndex = items.findIndex(
           (item) => item.song.videoId === videoid,
         );
-        setCurrentTrackIndex(seedIndex >= 0 ? seedIndex : 0);
-        setPlaylist(items);
+        setLoadedQueue(items, Math.max(0, seedIndex));
       })
       .catch((error) => {
         if (playlistRequestRef.current !== request) return;
 
         playlistRequestRef.current = null;
+        setLoadedQueue([], 0);
         console.error("Error loading song playlist:", error);
       });
-  }, [discardPreparedTrack, selectCustomPlaylist]);
+  }, [discardPreparedTrack, fillContinuousAudio, selectCustomPlaylist]);
 
   const loadAudioSource = useCallback(
     (audioSrc: string) => {
@@ -914,6 +1162,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       recovery.current = null;
       setPlaybackIssue(null);
       discardPreparedTrack();
+      discardContinuousAudio();
       trackTransition.current = null;
       awaitingRestore.current = false;
       setMediaPositionState();
@@ -922,7 +1171,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       publishMediaMetadata(source);
       syncMediaPlaybackState();
     },
-    [discardPreparedTrack, loadAudioSource, publishMediaMetadata, syncMediaPlaybackState],
+    [discardContinuousAudio, discardPreparedTrack, loadAudioSource, publishMediaMetadata, syncMediaPlaybackState],
   );
 
   /** Activa/desactiva la reproducción en bucle (propiedad nativa del Audio). */
@@ -931,6 +1180,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     audio.loop = !audio.loop;
     if (audio.loop) discardPreparedTrack();
     setIsLooping(audio.loop);
+    if (audio.loop && continuous.current) recoverContinuous.current(continuous.current);
   }, [discardPreparedTrack]);
 
   /**
@@ -938,20 +1188,23 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
    */
   const startTrack = useCallback(
     (song: Song, autoAdvance: AutoAdvance | null = null, resumeAt: number | null = null,
-      queueTarget?: { playlist: PlaylistItem[]; index: number }, isRetry = false) => {
+      queueTarget?: ContinuousQueue, options: StartTrackOptions = {}) => {
       const request = ++streamRequest.current;
       recovery.current?.abort();
       recovery.current = null;
+      const { shouldPlay = true, isRetry = false, direct = false } = options;
       retriedTrack.current = isRetry;
       setPlaybackIssue(null);
-      if (!isRetry) playStartedAt.current = performance.now();
+      if (!isRetry && shouldPlay) playStartedAt.current = performance.now();
       const local = Boolean(activeCustomPlaylist.current);
       const audio = activeAudio.current;
+      discardContinuousAudio();
+      const useContinuous = continuousEnabled && !local && !audio.loop && !direct && !isRetry;
       const prepared = preparedTrack.current;
       const preparedUrl = prepared?.url;
       const preparedHasBuffer = prepared && prepared.audio.readyState >= prepared.audio.HAVE_FUTURE_DATA;
       // En segundo plano, usa la fuente asignada aunque siga cargando.
-      const usePreparedAudio = resumeAt === null && prepared && preparedUrl &&
+      const usePreparedAudio = !useContinuous && resumeAt === null && prepared && preparedUrl &&
         prepared.playlist === queueTarget?.playlist && prepared.index === queueTarget.index &&
         prepared.videoId === song.videoId && prepared.audio.getAttribute("src") === preparedUrl &&
         !prepared.audio.error &&
@@ -966,15 +1219,15 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
         autoAdvance,
         resumeAt,
         source: null,
-        shouldPlay: true,
+        shouldPlay,
         playAttempt: null,
         retryOnPlay: false,
       };
       trackTransition.current = transition;
       awaitingRestore.current = false;
-      pauseRequested.current = false;
+      pauseRequested.current = !shouldPlay;
       syncMediaPlaybackState();
-      setIsPlaying(true);
+      setIsPlaying(shouldPlay);
       setIsFinish(false);
       setCurrentTime(resumeAt ?? 0);
       setDuration(0);
@@ -987,13 +1240,52 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
           return;
         }
 
-        transition.source = {
+        const source = {
           audioSrc: url,
           audioTitle: song.title,
           audioArtist: getArtistNames(song),
           audioAlbum: song.album?.title,
           audioThumbnail: local ? undefined : song.thumbnail,
         };
+
+        const completeLoad = (position = resumeAt) => {
+          loadedVideoId.current = song.videoId;
+          transition.source = source;
+          if (position !== null) {
+            activeAudio.current.currentTime = position;
+            setCurrentTime(position);
+          }
+          if (transition.shouldPlay) playPendingTrack(transition);
+          publishMediaMetadata(source, local ? thumbnail ?? null : undefined);
+          syncMediaPlaybackState();
+          syncMediaPositionState();
+        };
+
+        if (useContinuous && /^https?:/i.test(url)) {
+          const session = new ContinuousAudio();
+          session.queue = queueTarget ?? remoteQueue.current;
+          continuous.current = session;
+          loadAudioSource(session.url);
+          recordPlaybackEvent(`MediaSource · apertura · pista=${getDiagnosticTrackId(song.videoId)}`);
+          void session.append(song, url).then((range) => {
+            if (continuous.current !== session || trackTransition.current !== transition) return;
+            if (resumeAt !== null && !session.isBuffered(resumeAt)) {
+              throw new Error("Restored time is outside the preview buffer");
+            }
+            setDuration(range.end - range.start);
+            completeLoad(resumeAt === null ? null : Math.min(resumeAt, range.end));
+            fillContinuousAudio(session);
+          }).catch((error: unknown) => {
+            if (continuous.current !== session || trackTransition.current !== transition) return;
+            const reason = error instanceof Error ? error.name : "Error";
+            recordPlaybackEvent(`MediaSource · reproducción directa · ${reason}`);
+            discardContinuousAudio();
+            loadAudioSource(url);
+            completeLoad();
+          });
+          return;
+        }
+
         firstProgressAfterPlaying.current = null;
         const failed = rejectedSource.current;
         if (failed?.videoId === song.videoId) {
@@ -1013,17 +1305,8 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
           recordPlaybackEvent(`Carga de la fuente · pista=${track}`);
           loadAudioSource(url);
         }
-        loadedVideoId.current = song.videoId;
+        completeLoad();
         if (preloadedAudio) recordAudioDuration("activación precargada", preloadedAudio);
-        if (resumeAt !== null) {
-          activeAudio.current.currentTime = resumeAt;
-          setCurrentTime(resumeAt);
-        }
-
-        if (transition.shouldPlay) playPendingTrack(transition);
-        publishMediaMetadata(transition.source, local ? thumbnail ?? null : undefined);
-        syncMediaPlaybackState();
-        syncMediaPositionState();
         if (preloadedAudio) releaseAudioSource(audio);
       };
 
@@ -1055,8 +1338,11 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       }
     },
     [
+      continuousEnabled,
+      discardContinuousAudio,
       discardPreparedTrack,
       failTrackTransition,
+      fillContinuousAudio,
       loadAudioSource,
       playPendingTrack,
       publishMediaMetadata,
@@ -1069,15 +1355,31 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   );
 
   useLayoutEffect(() => {
-    retryTrack.current = (song, position) => startTrack(song, null, position, undefined, true);
-  }, [startTrack]);
+    retryTrack.current = (song, position) => startTrack(song, null, position, undefined, { isRetry: true });
+    recoverContinuous.current = (session, seekPosition, playOverride) => {
+      if (continuous.current !== session) return;
+      const audio = activeAudio.current;
+      syncContinuousTrack(audio);
+      const transition = trackTransition.current;
+      const { current, queue } = session;
+      const song = current?.song ?? transition?.song;
+      if (!song) return;
+
+      const position = seekPosition ?? (current ? trackTiming(audio, session).position : transition?.resumeAt ?? null);
+      const target = queue && { playlist: queue.playlist, index: queue.index + (current?.offset ?? 0) };
+      const shouldPlay = playOverride ?? transition?.shouldPlay ??
+        (!pauseRequested.current && (!audio.paused || (audio.error !== null && playingAudio.current === audio)));
+      recordPlaybackEvent(`MediaSource · recuperación directa · pista=${getDiagnosticTrackId(song.videoId)}`);
+      startTrack(song, null, position, target, { direct: true, shouldPlay });
+    };
+  }, [recordPlaybackEvent, startTrack, syncContinuousTrack]);
 
   /** Reproduce la pista pendiente o reanuda la fuente actual. */
   const playPlayback = useCallback(() => {
     pauseRequested.current = false;
     const transition = trackTransition.current;
     if (transition?.retryOnPlay) {
-      startTrack(transition.song, transition.autoAdvance, transition.resumeAt);
+      startTrack(transition.song, transition.autoAdvance, transition.resumeAt, undefined, { direct: true });
       return;
     }
     if (transition) {
@@ -1091,16 +1393,29 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
 
     const snapshot = snapshotRef.current;
     if (awaitingRestore.current && snapshot) {
-      startTrack(snapshot.track, null, snapshot.finished ? 0 : snapshot.position);
+      startTrack(snapshot.track, null, snapshot.finished ? 0 : snapshot.position,
+        { playlist: snapshot.playlist, index: snapshot.index });
       return;
     }
 
     const audio = activeAudio.current;
     if (!audio.paused && !audio.ended) return;
-    if (audio.ended) audio.currentTime = 0;
+    if (audio.ended) {
+      const session = continuous.current;
+      const start = session?.current?.start ?? 0;
+      if (session && !session.isBuffered(start)) {
+        recoverContinuous.current(session, 0, true);
+        return;
+      }
+      audio.currentTime = start;
+    }
     playStartedAt.current = performance.now();
     activatePlaybackAudioSession();
     audio.play().catch((error) => {
+      if (audio.error && continuous.current) {
+        recoverContinuous.current(continuous.current);
+        return;
+      }
       if (audio.error && handleRemoteFailure(audio)) return;
       console.error("Failed to play audio:", error);
     });
@@ -1140,9 +1455,22 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       const item = playlist[index];
       if (!item) return;
 
+      const session = continuous.current;
+      const range = session?.queue?.playlist === playlist ? session.rangeFor(index) : undefined;
+      if (!autoAdvance && range && session?.isBuffered(range.start)) {
+        const audio = activeAudio.current;
+        audio.currentTime = range.start;
+        syncContinuousTrack(audio);
+        setCurrentTime(trackTiming(audio, session).position);
+        syncMediaPositionState();
+        savePlaybackSnapshot();
+        playPlayback();
+        return;
+      }
+
       setCurrentTrackIndex(index);
       setCurrentTrack(item.song);
-      startTrack(item.song, autoAdvance, null, { playlist, index });
+      startTrack(item.song, autoAdvance, null, { playlist, index }, { direct: Boolean(autoAdvance && session?.failedNext) });
 
       // Conserva la selección aunque el navegador suspenda la página antes del render.
       snapshotRef.current = {
@@ -1158,7 +1486,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       };
       savePlaybackSnapshot();
     },
-    [albumBrowseId, customPlaylistId, playlist, savePlaybackSnapshot, startTrack],
+    [albumBrowseId, customPlaylistId, playlist, playPlayback, savePlaybackSnapshot, startTrack, syncContinuousTrack, syncMediaPositionState],
   );
 
   /** Reproduce la pista siguiente de la cola (si existe). */
@@ -1211,9 +1539,12 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       const playlistId = useArtistPlaylist
         ? song.playlistId || undefined
         : undefined;
+      const queueRequest = playlistRequestRef.current;
+      const replacesContinuousQueue = continuous.current &&
+        (queueRequest?.videoid !== song.videoId || queueRequest.playlistId !== playlistId);
       loadPlaylist(song, playlistId);
       const transition = trackTransition.current;
-      if (wasLocal || (transition && !transition.source) || loadedVideoId.current !== song.videoId) {
+      if (wasLocal || replacesContinuousQueue || (transition && !transition.source) || loadedVideoId.current !== song.videoId) {
         startTrack(song);
       }
     },
@@ -1228,16 +1559,17 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       playlistRequestRef.current = null;
       selectCustomPlaylist();
       setAlbumBrowseId(browseId);
-      setPlaylist(songs.map((track, index) => ({
+      const items = songs.map((track, index) => ({
         index,
         params: "",
         playlistId: track.playlistId ?? "",
         song: track,
-      })));
+      }));
+      setPlaylist(items);
       setCurrentTrackIndex(startIndex);
       setCurrentTrack(song);
       setIsPlayerViewOpen(true);
-      startTrack(song);
+      startTrack(song, null, null, { playlist: items, index: startIndex });
     },
     [selectCustomPlaylist, startTrack],
   );
@@ -1258,6 +1590,8 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
 
   const discardPlaybackRequests = useCallback(() => {
     discardPreparedTrack();
+    discardContinuousAudio();
+    remoteQueue.current = undefined;
     playingAudio.current = null;
     streamRequest.current++;
     recovery.current?.abort();
@@ -1267,7 +1601,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     streamRequestsInFlight.current.clear();
     streamCache.current.clear();
     rejectedSource.current = null;
-  }, [discardPreparedTrack]);
+  }, [discardContinuousAudio, discardPreparedTrack]);
 
   useEffect(() => {
     return () => {

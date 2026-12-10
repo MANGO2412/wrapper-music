@@ -60,6 +60,12 @@ export default defineConfig(({ mode }) => {
   }
 
   return {
+    define: {
+      __CONTINUOUS_AUDIO_PREVIEW__: JSON.stringify(
+        (mode === 'preview' || env.VERCEL_ENV === 'preview') &&
+        env.VITE_ENABLE_CONTINUOUS_PLAYBACK === 'true',
+      ),
+    },
     server: {
       allowedHosts: true,
 

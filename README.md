@@ -20,6 +20,10 @@ Importa el proyecto en Vercel y configura `VITE_PROXY_API_REST` para Preview y P
 
 Vercel ejecuta `pnpm run build` y publica `dist`. La función `/api/visitor-data` consulta YouTube Music desde el servidor. Para probar ese mismo flujo en local, ejecuta `pnpm run build` y luego `pnpm run preview`. Comprueba en la pestaña **Red** que `/api/visitor-data` devuelve `200` al abrir `/home` en una sesión nueva.
 
+### Prueba de reproducción continua en Preview
+
+Expón las variables de sistema de Vercel, configura `VITE_ENABLE_CONTINUOUS_PLAYBACK=true` en el entorno Preview y permite el origen exacto del Preview en la API Pixis. Abre `/home?continuousPlayback=1&playbackDebug=1` para probar el flujo continuo y `/home?playbackDebug=1` como control con el mismo dispositivo y cola. En local, la variable se aplica a `pnpm run build:preview`.
+
 This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.
 
 Currently, two official plugins are available:
