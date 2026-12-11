@@ -17,7 +17,7 @@
 import { useEffect, useState, type FormEvent } from "react";
 // useNavigate: historial del navegador para volver a la página anterior.
 // useSearchParams: lee/escribe el query de la URL (/search?query=...).
-import { useNavigate, useSearchParams } from "react-router";
+import { useLocation, useNavigate, useSearchParams } from "react-router";
 // Iconos de lucide-react (objetos, no strings).
 import { ArrowLeft, ArrowUpRight, Search, X } from "lucide-react";
 
@@ -82,9 +82,13 @@ export default function SearchPage() {
   const [searchParams] = useSearchParams();
   const query = searchParams.get("query") ?? "";
   const hasQuery = query.trim().length > 0;
+  const location = useLocation();
+  const navigationDraft: unknown = location.state?.searchDraft;
+  const searchDraft =
+    !hasQuery && typeof navigationDraft === "string" ? navigationDraft : undefined;
 
   // Valor actual del input (controlado).
-  const [searchQuery, setSearchQuery] = useState(query);
+  const [searchQuery, setSearchQuery] = useState(searchDraft ?? query);
 
   // Sugerencias en vivo: solo se consultan en la vista sin query.
   const {
@@ -97,10 +101,10 @@ export default function SearchPage() {
 
   const navigate = useNavigate();
 
-  // Mantiene el input sincronizado con el query de la URL (Enter, clic, atrás).
+  // Sincroniza el input con la consulta de resultados o el texto de sugerencias.
   useEffect(() => {
-    setSearchQuery(query);
-  }, [query]);
+    setSearchQuery(searchDraft ?? query);
+  }, [query, searchDraft]);
 
   /**
    * Navega a la vista de resultados. Sin texto vuelve a /search (sugerencias).
@@ -147,9 +151,9 @@ export default function SearchPage() {
           <InputGroupInput
             value={searchQuery}
             onClick={() => {
-               if (hasQuery) {
-                   navigate("/search");
-                }
+              if (hasQuery) {
+                navigate("/search", { state: { searchDraft: searchQuery } });
+              }
             }}
             onChange={(event) => setSearchQuery(event.target.value)}
             placeholder="Buscar canciones, artistas, álbumes..."

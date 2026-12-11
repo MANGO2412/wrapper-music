@@ -80,7 +80,10 @@ export function FooterPlayer({ placement }: { placement: "above-navigation" | "v
       className={cn(
         "inset-x-0 border-t border-border bg-card duration-300 ease-out",
         placement === "above-navigation"
-          ? cn("absolute bottom-full transition-opacity", !visible && "opacity-0")
+          ? cn(
+            "absolute bottom-full transition-opacity",
+            visible ? "lg:relative lg:bottom-auto" : "opacity-0 lg:bottom-0",
+          )
           : cn("fixed bottom-0 z-40 transition-transform", visible
             ? "translate-y-0"
             : "translate-y-[calc(100%+3rem)] lg:translate-y-full"),
