@@ -13,6 +13,8 @@ export interface PlaylistItem {
   playlistId: string;
   /** Datos completos de la canción. */
   song: Song;
+  /** Pista añadida desde el catálogo a la cola de la sesión. */
+  queuedManually?: boolean;
 }
 
 /** Respuesta del endpoint de playlist automática. */

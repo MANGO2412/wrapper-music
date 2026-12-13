@@ -37,6 +37,7 @@ interface SongRowProps {
   song: Song;
   localArtwork?: boolean;
   compactText?: boolean;
+  wrapMetadata?: boolean;
   normalizeArtists?: boolean;
   /** Contenido opcional al final de la fila (p. ej. ItemActions). */
   children?: ReactNode;
@@ -75,7 +76,7 @@ function LocalArtwork({ song }: { song: Song }) {
   return <CachedImage src={thumbnail ?? "/song_40x40.png"} alt={song.title} />;
 }
 
-export function SongRow({ song, localArtwork, compactText, normalizeArtists, children, className, onSelect }: SongRowProps) {
+export function SongRow({ song, localArtwork, compactText, wrapMetadata, normalizeArtists, children, className, onSelect }: SongRowProps) {
   const artistNames = compactText || normalizeArtists
     ? formatArtistNames(song.artist)
     : song.artist.map(({ name }) => name).join(", ");
@@ -86,7 +87,7 @@ export function SongRow({ song, localArtwork, compactText, normalizeArtists, chi
     // no se comprime dentro de un flex horizontal.
     <Item
       variant="muted"
-      className={cn("w-64 shrink-0", compactText && "flex-nowrap", className, onSelect && "cursor-pointer")}
+      className={cn("w-64 shrink-0", (compactText || wrapMetadata) && "flex-nowrap", className, onSelect && "cursor-pointer")}
       // Si hay onSelect, la fila es un control clicable y accesible.
       onClick={onSelect}
       role={onSelect ? "button" : undefined}
@@ -103,11 +104,11 @@ export function SongRow({ song, localArtwork, compactText, normalizeArtists, chi
           : <CachedImage src={song.thumbnail} alt={song.title} errorImageUrl="/song_40x40.png" />}
       </ItemMedia>
       {/* ItemContent: columna con título y descripción (flex-1). */}
-      <ItemContent className={compactText ? "min-w-0" : undefined}>
-        <ItemTitle className={compactText ? "w-full" : undefined}>
+      <ItemContent className={compactText || wrapMetadata ? "min-w-0" : undefined}>
+        <ItemTitle className={cn(compactText && "w-full", wrapMetadata && "line-clamp-none w-full wrap-anywhere")}>
           {compactText ? <span className="block min-w-0 truncate">{song.title}</span> : song.title}
         </ItemTitle>
-        <ItemDescription>
+        <ItemDescription className={wrapMetadata ? "line-clamp-none wrap-anywhere" : undefined}>
           {compactText ? <span className="block truncate">{artistNames}</span> : artistNames}
         </ItemDescription>
       </ItemContent>

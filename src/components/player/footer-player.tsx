@@ -37,7 +37,7 @@ import type { Song } from "@/interface/song";
 export function FooterPlayer({ placement }: { placement: "above-navigation" | "viewport" }) {
   const {
     currentTrack,
-    customPlaylistId,
+    isCurrentTrackLocal,
     isPlayerViewOpen,
     status,
     currentTime,
@@ -57,7 +57,7 @@ export function FooterPlayer({ placement }: { placement: "above-navigation" | "v
   }, [currentTrack]);
 
   const track = currentTrack ?? lastTrack;
-  const localArtwork = usePlaylistThumbnail(customPlaylistId ? track?.videoId : undefined);
+  const localArtwork = usePlaylistThumbnail(isCurrentTrackLocal ? track?.videoId : undefined);
 
   // Sin pista (primera carga) no hay nada que renderizar.
   if (!track) return null;
@@ -119,7 +119,7 @@ export function FooterPlayer({ placement }: { placement: "above-navigation" | "v
         >
           {/* Miniatura de la pista actual (cacheada). */}
           <CachedImage
-            src={customPlaylistId ? localArtwork ?? "/song_40x40.png" : track.thumbnail}
+            src={isCurrentTrackLocal ? localArtwork ?? "/song_40x40.png" : track.thumbnail}
             alt={track.title}
             className="size-10 rounded-sm object-cover"
           />

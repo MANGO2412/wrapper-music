@@ -54,6 +54,7 @@ import { usePlayer } from "@/hooks/usePlayer";
 import { PlaybackNotice } from "@/components/player/playback-notice";
 import { usePlaylistThumbnail } from "@/hooks/useCustomPlaylists";
 import { FavoriteSongButton } from "@/components/playlists/favorite-song-button";
+import { SongOptionsSheet } from "@/components/catalog/song-options-sheet";
 import { formatArtistNames } from "@/lib/formatArtistNames";
 // Formato de tiempo compartido con el FooterPlayer.
 import { formatTime } from "@/lib/formatTime";
@@ -86,24 +87,26 @@ export function PlaySong() {
     nextTrack,
     previousTrack,
     currentTrack,
-    customPlaylistId,
+    isCurrentTrackLocal,
     isPlayerViewOpen,
     closePlayerView,
   } = usePlayer();
 
-  const localArtwork = usePlaylistThumbnail(customPlaylistId ? currentTrack?.videoId : undefined);
+  const localArtwork = usePlaylistThumbnail(isCurrentTrackLocal ? currentTrack?.videoId : undefined);
 
   // Solo puede haber un panel anidado abierto a la vez.
   const [openSheet, setOpenSheet] = useState<PlayerSheet>(null);
+  const [optionsTrackId, setOptionsTrackId] = useState<string | null>(null);
   const [artistSnapPoint, setArtistSnapPoint] = useState(INITIAL_ARTIST_SNAP_POINT);
 
   useEffect(() => {
     setOpenSheet((sheet) => sheet === "artists" ? null : sheet);
+    setOptionsTrackId(null);
   }, [currentTrack?.videoId, isPlayerViewOpen]);
 
   // Sin pista actual no hay nada que mostrar.
   if (!currentTrack) return null;
-  const thumbnail = customPlaylistId ? localArtwork ?? "/song_300x300.png" : currentTrack.thumbnail;
+  const thumbnail = isCurrentTrackLocal ? localArtwork ?? "/song_300x300.png" : currentTrack.thumbnail;
 
   // El contexto maneja el progreso en porcentaje (1-100); la UI lo deriva.
   const progressPercentage =
@@ -118,6 +121,10 @@ export function PlaySong() {
     if (event.defaultPrevented || event.button !== 0 || event.metaKey ||
       event.ctrlKey || event.shiftKey || event.altKey) return;
 
+    closePlayerForArtist();
+  }
+
+  function closePlayerForArtist() {
     setOpenSheet(null);
     closePlayerView();
   }
@@ -132,7 +139,17 @@ export function PlaySong() {
       }}
       showSwipeHandle
     >
-      <PlayerDrawerContent>
+      <PlayerDrawerContent
+        keepVisibleBehindDrawer={isPlayerViewOpen && optionsTrackId === currentTrack.videoId}
+        headerAction={isPlayerViewOpen && (
+          <SongOptionsSheet
+            key={currentTrack.videoId}
+            song={currentTrack}
+            onArtistNavigate={closePlayerForArtist}
+            onOptionsOpenChange={(open) => setOptionsTrackId(open ? currentTrack.videoId : null)}
+          />
+        )}
+      >
         {/* Fondo: miniatura desenfocada + overlay oscuro (estilo YouTube Music). */}
         <div aria-hidden className="absolute inset-0 -z-10">
           <CachedImage
@@ -153,7 +170,7 @@ export function PlaySong() {
           {/* Portada grande (cuadrada, con sombra). Se conserva el cambio del
               usuario a mayor resolución (w300-h300). */}
           <CachedImage
-            src={customPlaylistId ? thumbnail : thumbnail.replace("w60-h60", "w300-h300")}
+            src={isCurrentTrackLocal ? thumbnail : thumbnail.replace("w60-h60", "w300-h300")}
             alt={currentTrack.title}
             className="aspect-square w-full max-w-64 rounded-xl object-cover shadow-2xl"
             errorImageUrl="/song_300x300.png"

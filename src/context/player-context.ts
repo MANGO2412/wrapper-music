@@ -80,6 +80,7 @@ export interface PlayerContextValue {
   albumBrowseId: string | null;
   playAlbum: (browseId: string, songs: Song[], startIndex: number) => void;
   customPlaylistId: string | undefined;
+  isCurrentTrackLocal: boolean;
   playCustomPlaylist: (id: string, tracks: PlaylistItem[], startIndex: number) => void;
   stopCustomPlaylist: (id: string) => void;
 
@@ -87,6 +88,10 @@ export interface PlayerContextValue {
    * Selecciona una canción y carga su radio o, si se solicita, su playlist.
    */
   playSong: (song: Song, useArtistPlaylist?: boolean) => void;
+  /** Abre la radio y reanuda la canción si ya estaba seleccionada. */
+  startRadio: (song: Song) => void;
+  /** Añade la canción al final de la cola de reproducción. */
+  addToQueue: (song: Song) => void;
   /**
    * Detiene la reproducción y limpia la pista, la cola y la caché.
    */

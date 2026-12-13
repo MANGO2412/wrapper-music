@@ -50,6 +50,10 @@ function getArtistNames(song: Song): string {
   return song.artist.map((artist) => artist.name).join(", ");
 }
 
+function createQueueItem(song: Song, index: number, queuedManually = false): PlaylistItem {
+  return { index, params: "", playlistId: song.playlistId ?? "", song, queuedManually };
+}
+
 function getDiagnosticTrackId(videoId: string): string {
   return /^[A-Za-z0-9_-]{1,64}$/.test(videoId) ? videoId : "no disponible";
 }
@@ -195,6 +199,11 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
 
   // Cola de reproducción y pista actual.
   const [playlist, setPlaylist] = useState<PlaylistItem[]>(restoredSession?.playlist ?? []);
+  const playlistRef = useRef(playlist);
+  const replacePlaylist = useCallback((items: PlaylistItem[]) => {
+    playlistRef.current = items;
+    setPlaylist(items);
+  }, []);
   const [currentTrack, setCurrentTrack] = useState<Song | null>(restoredSession?.track ?? null);
   const [albumBrowseId, setAlbumBrowseId] = useState<string | null>(restoredSession?.albumBrowseId ?? null);
   const [customPlaylistId, setCustomPlaylistId] = useState(restoredSession?.customPlaylistId);
@@ -214,6 +223,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   const playlistRequestRef = useRef<{
     videoid: string;
     playlistId?: string;
+    queuedSongs?: Song[];
   } | null>(null);
   // Caché de streams: videoId → url (evita re-fetch en next/previous).
   const streamCache = useRef(new Map<string, string>());
@@ -843,14 +853,16 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
 
     const { playlist, index: currentIndex } = snapshot;
     const index = currentIndex + 1;
-    const song = playlist[index]?.song;
-    if (!song) return;
-    if (!snapshot.customPlaylistId) prepareArtwork(song.thumbnail);
+    const item = playlist[index];
+    if (!item) return;
+    const { song } = item;
+    const local = Boolean(snapshot.customPlaylistId && !item.queuedManually);
+    if (!local) prepareArtwork(song.thumbnail);
 
     const previous = preparedTrack.current;
     let attempt: PreparedTrack["attempt"] = 1;
     if (previous?.playlist === playlist && previous.index === index && previous.videoId === song.videoId) {
-      if (snapshot.customPlaylistId || previous.status !== "failed" || previous.attempt === 2) return;
+      if (local || previous.status !== "failed" || previous.attempt === 2) return;
       attempt = 2;
       recordPlaybackEvent(`Reintento de precarga · pista=${getDiagnosticTrackId(song.videoId)}`);
     }
@@ -878,7 +890,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       reserve.load();
     };
 
-    if (snapshot.customPlaylistId) {
+    if (local) {
       void findLocalMedia(song.videoId).then((media) => {
         if (preparedTrack.current !== prepared) return;
         prepared.thumbnail = media?.thumbnail;
@@ -911,7 +923,8 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
           savePlaybackSnapshot();
         }
         const prepared = preparedTrack.current;
-        if (!activeCustomPlaylist.current && prepared?.status === "failed" && prepared.attempt === 1) {
+        if (prepared?.status === "failed" && prepared.attempt === 1 &&
+            (!activeCustomPlaylist.current || snapshotRef.current?.playlist[prepared.index]?.queuedManually)) {
           prepareNextAudio();
         }
         const initialPosition = firstProgressAfterPlaying.current;
@@ -953,7 +966,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
         // Auto-next: al terminar (sin loop, que no dispara "ended") avanza a la
         // siguiente pista de la cola. Si no hay siguiente, queda en isFinish.
         const session = continuous.current;
-        if (!pauseRequested.current && (!session || session.failedNext)) {
+        if (!pauseRequested.current && (!session || session.failedNext || session.finished)) {
           advanceTrackRef.current(document.hidden ? "background" : "foreground");
         }
         if (!trackTransition.current && snapshotRef.current) {
@@ -1093,17 +1106,24 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       currentRequest?.videoid === videoid &&
       currentRequest.playlistId === playlistId
     ) {
+      setCurrentTrackIndex(remoteQueue.current?.index ?? 0);
       return;
     }
 
-    const request = { videoid, playlistId };
+    const request: NonNullable<typeof playlistRequestRef.current> = { videoid, playlistId, queuedSongs: [] };
     discardPreparedTrack();
     playlistRequestRef.current = request;
     remoteQueue.current = undefined;
     setCurrentTrackIndex(0);
-    setPlaylist([]);
+    replacePlaylist([]);
 
-    const setLoadedQueue = (items: PlaylistItem[], index: number) => {
+    const setLoadedQueue = (remoteItems: PlaylistItem[]) => {
+      const seedIndex = remoteItems.findIndex((item) => item.song.videoId === videoid);
+      const base = seedIndex < 0 ? [createQueueItem(song, 0), ...remoteItems] : remoteItems;
+      const appended = request.queuedSongs?.map((track, offset) => createQueueItem(track, base.length + offset, true)) ?? [];
+      request.queuedSongs = undefined;
+      const items = [...base, ...appended];
+      const index = Math.max(0, seedIndex);
       const queue = { playlist: items, index };
       remoteQueue.current = queue;
       const session = continuous.current;
@@ -1112,26 +1132,58 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
         fillContinuousAudio(session);
       }
       setCurrentTrackIndex(index);
-      setPlaylist(items);
+      replacePlaylist(items);
     };
 
     void getSongPlaylist(request)
       .then(({ playlist: items }) => {
         if (playlistRequestRef.current !== request) return;
 
-        const seedIndex = items.findIndex(
-          (item) => item.song.videoId === videoid,
-        );
-        setLoadedQueue(items, Math.max(0, seedIndex));
+        setLoadedQueue(items);
       })
       .catch((error) => {
         if (playlistRequestRef.current !== request) return;
 
         playlistRequestRef.current = null;
-        setLoadedQueue([], 0);
+        setLoadedQueue([]);
         console.error("Error loading song playlist:", error);
       });
-  }, [discardPreparedTrack, fillContinuousAudio, selectCustomPlaylist]);
+  }, [discardPreparedTrack, fillContinuousAudio, replacePlaylist, selectCustomPlaylist]);
+
+  const addToQueue = useCallback((song: Song) => {
+    const snapshot = snapshotRef.current;
+    const previous = playlistRef.current;
+    const base = previous.length || !snapshot ? previous : [createQueueItem(snapshot.track, 0)];
+    const items = [...base, createQueueItem(song, base.length, true)];
+    const pendingSongs = playlistRequestRef.current?.queuedSongs;
+    pendingSongs?.push(song);
+    replacePlaylist(items);
+
+    if (!snapshot) {
+      setCurrentTrack(song);
+      setCurrentTrackIndex(0);
+      awaitingRestore.current = true;
+      snapshotRef.current = {
+        track: song, playlist: items, index: 0, albumBrowseId: null,
+        position: 0, duration: 0, finished: false, looping: activeAudio.current.loop,
+      };
+    } else {
+      snapshotRef.current = { ...snapshot, playlist: items };
+    }
+    savePlaybackSnapshot();
+
+    // Mientras llega la radio, la cola provisional puede verse y seleccionarse.
+    // El audio continuo recibe el orden definitivo al resolver la petición.
+    if (pendingSongs) return;
+
+    if (preparedTrack.current?.playlist === previous) preparedTrack.current.playlist = items;
+    if (remoteQueue.current) remoteQueue.current = { ...remoteQueue.current, playlist: items };
+    const session = continuous.current;
+    if (session?.queue) {
+      session.queue = { ...session.queue, playlist: items };
+      fillContinuousAudio(session);
+    }
+  }, [fillContinuousAudio, replacePlaylist, savePlaybackSnapshot]);
 
   const loadAudioSource = useCallback(
     (audioSrc: string) => {
@@ -1196,10 +1248,12 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       retriedTrack.current = isRetry;
       setPlaybackIssue(null);
       if (!isRetry && shouldPlay) playStartedAt.current = performance.now();
-      const local = Boolean(activeCustomPlaylist.current);
+      const snapshot = snapshotRef.current;
+      const item = queueTarget ? queueTarget.playlist[queueTarget.index] : snapshot?.playlist[snapshot.index];
+      const local = Boolean(activeCustomPlaylist.current && !(item?.song.videoId === song.videoId && item.queuedManually));
       const audio = activeAudio.current;
       discardContinuousAudio();
-      const useContinuous = continuousEnabled && !local && !audio.loop && !direct && !isRetry;
+      const useContinuous = continuousEnabled && !activeCustomPlaylist.current && !audio.loop && !direct && !isRetry;
       const prepared = preparedTrack.current;
       const preparedUrl = prepared?.url;
       const preparedHasBuffer = prepared && prepared.audio.readyState >= prepared.audio.HAVE_FUTURE_DATA;
@@ -1263,7 +1317,11 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
 
         if (useContinuous && /^https?:/i.test(url)) {
           const session = new ContinuousAudio();
-          session.queue = queueTarget ?? remoteQueue.current;
+          const latestPlaylist = playlistRef.current;
+          const latestItem = queueTarget && latestPlaylist[queueTarget.index];
+          session.queue = queueTarget && latestItem?.song.videoId === song.videoId && (!item || latestItem === item)
+            ? { playlist: latestPlaylist, index: queueTarget.index }
+            : queueTarget ?? remoteQueue.current;
           continuous.current = session;
           loadAudioSource(session.url);
           recordPlaybackEvent(`MediaSource · apertura · pista=${getDiagnosticTrackId(song.videoId)}`);
@@ -1452,8 +1510,11 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
 
   const playPlaylistTrack = useCallback(
     (index: number, autoAdvance: AutoAdvance | null = null) => {
+      const playlist = playlistRef.current;
       const item = playlist[index];
       if (!item) return;
+
+      if (playlistRequestRef.current?.queuedSongs) playlistRequestRef.current = null;
 
       const session = continuous.current;
       const range = session?.queue?.playlist === playlist ? session.rangeFor(index) : undefined;
@@ -1470,7 +1531,9 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
 
       setCurrentTrackIndex(index);
       setCurrentTrack(item.song);
-      startTrack(item.song, autoAdvance, null, { playlist, index }, { direct: Boolean(autoAdvance && session?.failedNext) });
+      startTrack(item.song, autoAdvance, null, { playlist, index }, {
+        direct: Boolean(autoAdvance && (session?.failedNext || session?.finished)),
+      });
 
       // Conserva la selección aunque el navegador suspenda la página antes del render.
       snapshotRef.current = {
@@ -1486,7 +1549,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       };
       savePlaybackSnapshot();
     },
-    [albumBrowseId, customPlaylistId, playlist, playPlayback, savePlaybackSnapshot, startTrack, syncContinuousTrack, syncMediaPositionState],
+    [albumBrowseId, customPlaylistId, playPlayback, savePlaybackSnapshot, startTrack, syncContinuousTrack, syncMediaPositionState],
   );
 
   /** Reproduce la pista siguiente de la cola (si existe). */
@@ -1497,11 +1560,11 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
 
       const nextIndex = snapshot.index + 1;
       if (autoAdvance) {
-        recordPlaybackEvent(`Avance automático · siguiente=${Boolean(playlist[nextIndex])}`);
+        recordPlaybackEvent(`Avance automático · siguiente=${Boolean(playlistRef.current[nextIndex])}`);
       }
       playPlaylistTrack(nextIndex, autoAdvance);
     },
-    [playPlaylistTrack, playlist, recordPlaybackEvent],
+    [playPlaylistTrack, recordPlaybackEvent],
   );
 
   const nextTrack = useCallback(() => advanceTrack(null), [advanceTrack]);
@@ -1532,7 +1595,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
    * Selecciona una canción y carga su cola. Conserva el progreso de la pista actual.
    */
   const playSong = useCallback(
-    (song: Song, useArtistPlaylist = false) => {
+    (song: Song, useArtistPlaylist = false, resume = false) => {
       setIsPlayerViewOpen(true);
       const wasLocal = Boolean(activeCustomPlaylist.current);
 
@@ -1546,10 +1609,14 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       const transition = trackTransition.current;
       if (wasLocal || replacesContinuousQueue || (transition && !transition.source) || loadedVideoId.current !== song.videoId) {
         startTrack(song);
+      } else if (resume) {
+        playPlayback();
       }
     },
-    [loadPlaylist, startTrack],
+    [loadPlaylist, playPlayback, startTrack],
   );
+
+  const startRadio = useCallback((song: Song) => playSong(song, false, true), [playSong]);
 
   const playAlbum = useCallback(
     (browseId: string, songs: Song[], startIndex: number) => {
@@ -1557,21 +1624,17 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       if (!song) return;
 
       playlistRequestRef.current = null;
+      remoteQueue.current = undefined;
       selectCustomPlaylist();
       setAlbumBrowseId(browseId);
-      const items = songs.map((track, index) => ({
-        index,
-        params: "",
-        playlistId: track.playlistId ?? "",
-        song: track,
-      }));
-      setPlaylist(items);
+      const items = songs.map((track, index) => createQueueItem(track, index));
+      replacePlaylist(items);
       setCurrentTrackIndex(startIndex);
       setCurrentTrack(song);
       setIsPlayerViewOpen(true);
       startTrack(song, null, null, { playlist: items, index: startIndex });
     },
-    [selectCustomPlaylist, startTrack],
+    [replacePlaylist, selectCustomPlaylist, startTrack],
   );
 
   const playCustomPlaylist = useCallback((id: string, tracks: PlaylistItem[], startIndex: number) => {
@@ -1579,14 +1642,15 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     if (!item) return;
 
     playlistRequestRef.current = null;
+    remoteQueue.current = undefined;
     selectCustomPlaylist(id);
     setAlbumBrowseId(null);
-    setPlaylist(tracks);
+    replacePlaylist(tracks);
     setCurrentTrackIndex(startIndex);
     setCurrentTrack(item.song);
     setIsPlayerViewOpen(true);
-    startTrack(item.song);
-  }, [selectCustomPlaylist, startTrack]);
+    startTrack(item.song, null, null, { playlist: tracks, index: startIndex });
+  }, [replacePlaylist, selectCustomPlaylist, startTrack]);
 
   const discardPlaybackRequests = useCallback(() => {
     discardPreparedTrack();
@@ -1636,7 +1700,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     setCurrentTime(0);
     setDuration(0);
     setCurrentTrack(null);
-    setPlaylist([]);
+    replacePlaylist([]);
     setAlbumBrowseId(null);
     selectCustomPlaylist();
 
@@ -1652,7 +1716,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     if ("mediaSession" in navigator) {
       navigator.mediaSession.playbackState = "none";
     }
-  }, [audioElements, discardPlaybackRequests, publishMediaMetadata, releasePlaybackAudioSession, selectCustomPlaylist]);
+  }, [audioElements, discardPlaybackRequests, publishMediaMetadata, releasePlaybackAudioSession, replacePlaylist, selectCustomPlaylist]);
 
   const stopCustomPlaylist = useCallback((id: string) => {
     if (activeCustomPlaylist.current === id) stopPlayback();
@@ -1768,9 +1832,12 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       albumBrowseId,
       playAlbum,
       customPlaylistId,
+      isCurrentTrackLocal: Boolean(customPlaylistId && !playlist[currentTrackIndex]?.queuedManually),
       playCustomPlaylist,
       stopCustomPlaylist,
       playSong,
+      startRadio,
+      addToQueue,
       stopPlayback,
       isPlayerViewOpen,
       openPlayerView,
@@ -1801,6 +1868,8 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
       playCustomPlaylist,
       stopCustomPlaylist,
       playSong,
+      startRadio,
+      addToQueue,
       stopPlayback,
       isPlayerViewOpen,
       openPlayerView,

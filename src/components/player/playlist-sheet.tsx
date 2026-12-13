@@ -61,8 +61,8 @@ export function PlaylistSheet({ isOpen, onClose }: PlaylistSheetProps) {
     nextTrack,
     currentTrack,
     playlist,
-    albumBrowseId,
     customPlaylistId,
+    isCurrentTrackLocal,
     currentPlaylistIndex,
     playPlaylistTrack,
   } = usePlayer();
@@ -72,8 +72,11 @@ export function PlaylistSheet({ isOpen, onClose }: PlaylistSheetProps) {
   // Fila de la pista activa: se centra al cambiar la canción.
   const activeRowRef = useRef<HTMLDivElement | null>(null);
   const activeVideoId = currentTrack?.videoId ?? "";
-  const localArtwork = usePlaylistThumbnail(customPlaylistId ? currentTrack?.videoId : undefined);
-  const thumbnail = customPlaylistId ? localArtwork ?? "/song_300x300.png" : currentTrack?.thumbnail;
+  const activeIndex = playlist[currentPlaylistIndex]?.song.videoId === activeVideoId
+    ? currentPlaylistIndex
+    : playlist.findIndex(({ song }) => song.videoId === activeVideoId);
+  const localArtwork = usePlaylistThumbnail(isCurrentTrackLocal ? currentTrack?.videoId : undefined);
+  const thumbnail = isCurrentTrackLocal ? localArtwork ?? "/song_300x300.png" : currentTrack?.thumbnail;
 
   useEffect(() => {
     if (!isOpen) return;
@@ -105,7 +108,7 @@ export function PlaylistSheet({ isOpen, onClose }: PlaylistSheetProps) {
       top: Math.min(maxScroll, Math.max(0, target)),
       behavior: "smooth",
     });
-  }, [isOpen, activeVideoId, currentPlaylistIndex, albumBrowseId]);
+  }, [isOpen, activeVideoId, activeIndex, playlist.length]);
 
   /**
    * Cancela el foco por click: la fila es focusable (tabIndex=0) y el foco
@@ -205,21 +208,18 @@ export function PlaylistSheet({ isOpen, onClose }: PlaylistSheetProps) {
             <ScrollArea className="min-h-0 flex-1">
               <div className="flex flex-col gap-1 p-4 pt-2">
                 {playlist.map((item, index) => {
-                  // Marcador: la fila cuyo videoId coincide con la pista activa.
-                  const isCurrent = albumBrowseId
-                    ? index === currentPlaylistIndex
-                    : item.song.videoId === activeVideoId;
+                  const isCurrent = index === activeIndex;
 
                   return (
                     <div
-                      key={`${item.index}-${item.song.videoId}`}
+                      key={`${index}-${item.song.videoId}`}
                       ref={isCurrent ? activeRowRef : undefined}
                       aria-current={isCurrent || undefined}
                     >
                       <SongRow
                         song={item.song}
                         normalizeArtists
-                        localArtwork={!!customPlaylistId}
+                        localArtwork={Boolean(customPlaylistId && !item.queuedManually)}
                         className={cn(
                           // Sin fondo: solo borde inferior. Su color reproduce el
                           // que tenía el bg del variant muted (bg-muted/50).
