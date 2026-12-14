@@ -84,6 +84,9 @@ export default defineConfig(({ command, mode }) => {
       tailwindcss(),
 
       VitePWA({
+        strategies: 'injectManifest',
+        srcDir: 'src',
+        filename: 'sw.ts',
         registerType: 'prompt',
         injectRegister: 'script-defer',
 
@@ -99,16 +102,13 @@ export default defineConfig(({ command, mode }) => {
           theme_color: '#151718',
         },
 
-        workbox: {
+        injectManifest: {
           globPatterns: ['**/*.{js,css,html,svg,png,ico}'],
-          cleanupOutdatedCaches: true,
-          clientsClaim: true,
-          navigateFallback: '/index.html',
-          navigateFallbackDenylist: [/^\/api(?:[/?]|$)/],
         },
 
         devOptions: {
           enabled: true,
+          type: 'module',
           suppressWarnings: true,
         },
       }),

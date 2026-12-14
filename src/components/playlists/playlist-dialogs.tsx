@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { toast } from "@/components/ui/toast";
 import { usePlaylistCatalog, usePlaylistDownloads } from "@/hooks/useCustomPlaylists";
+import { canRetryDownload, isDownloadActive } from "@/interface/playlistDownload";
 import type { Song } from "@/interface/song";
 import { customPlaylistService } from "@/service/customPlaylist";
 
@@ -144,19 +145,12 @@ export function AddToPlaylistDialog({ song, returnFocus, onClose }: {
   const downloads = usePlaylistDownloads();
   const [open, setOpen] = useState(true);
 
-  function addToPlaylist(playlistId: string, playlistName: string) {
-    const request = customPlaylistService.addSong(playlistId, song);
-    const description = `${song.title} · ${playlistName}`;
+  function addToPlaylist(playlistId: string) {
     setOpen(false);
-    void toast.promise(request, {
-      loading: { title: "Descargando canción…", description },
-      success: { title: "Canción añadida", description },
-      error: (error: unknown) => ({
-        title: "No se pudo añadir la canción",
-        description: `${description}. ${error instanceof Error ? error.message : "Puedes reintentar desde la playlist."}`,
-      }),
-    }).catch(() => {
-      // El toast ya muestra el error de la operación.
+    void customPlaylistService.addSong(playlistId, song).catch((error: unknown) => {
+      if (error instanceof Error && error.name === "PlaylistDownloadError") return;
+      if (error instanceof DOMException && error.name === "AbortError") return;
+      toast.add({ title: "No se pudo añadir la canción", type: "error", description: error instanceof Error ? error.message : song.title });
     });
   }
 
@@ -172,14 +166,14 @@ export function AddToPlaylistDialog({ song, returnFocus, onClose }: {
           {result?.data?.map((playlist) => {
             const songCount = playlist.contentSong.length;
             const saved = playlist.contentSong.some((item) => item.song.videoId === song.videoId);
-            const download = downloads.find((item) => item.playlistId === playlist.id && item.song.videoId === song.videoId);
-            const downloading = download?.state === "downloading";
+            const download = downloads.find((item) => item.playlistIds.includes(playlist.id) && item.videoId === song.videoId);
+            const downloading = download && isDownloadActive(download);
             return (
               <li key={playlist.id}>
                 <Button variant="ghost" type="button"
                   className="h-auto w-full justify-start gap-3 rounded-none border-0 py-2 text-left active:bg-muted"
                   disabled={saved || downloading}
-                  onClick={() => addToPlaylist(playlist.id, playlist.name)}>
+                  onClick={() => addToPlaylist(playlist.id)}>
                   <span className="block size-10 shrink-0"><PlaylistCover playlist={playlist} /></span>
                   <span className="flex min-w-0 flex-1 flex-col">
                     <span className="truncate">{playlist.name}</span>
@@ -187,7 +181,7 @@ export function AddToPlaylistDialog({ song, returnFocus, onClose }: {
                       {songCount === 1 ? "1 canción" : `${songCount} canciones`}
                     </span>
                   </span>
-                  {saved ? "Guardada" : download?.state === "failed" ? "Reintentar" : null}
+                  {saved ? "Guardada" : download && canRetryDownload(download) ? "Reintentar" : null}
                 </Button>
               </li>
             );

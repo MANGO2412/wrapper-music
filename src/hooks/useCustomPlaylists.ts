@@ -1,6 +1,8 @@
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useState } from "react";
 import { useLiveQuery } from "dexie-react-hooks";
 
+import type { PlaylistDownload } from "@/interface/playlistDownload";
+import { playlistDownloadRepository } from "@/lib/customPlaylistRepository";
 import { customPlaylistService, FAVORITES_ID } from "@/service/customPlaylist";
 
 export function usePlaylistCatalog() {
@@ -22,11 +24,10 @@ export function usePlaylistQuery<T>(read: () => Promise<T>, key?: string) {
   return result?.key === key ? result : undefined;
 }
 
+const noDownloads: PlaylistDownload[] = [];
+
 export function usePlaylistDownloads() {
-  return useSyncExternalStore(
-    customPlaylistService.subscribeToDownloads,
-    customPlaylistService.getDownloads,
-  );
+  return useLiveQuery(() => playlistDownloadRepository.list().catch(() => noDownloads), [], noDownloads);
 }
 
 export function usePlaylistThumbnail(videoId: string | undefined) {

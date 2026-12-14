@@ -2,8 +2,8 @@ import { useState } from "react";
 import { Star } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
-import { toast } from "@/components/ui/toast";
 import { usePlaylistDownloads, usePlaylistQuery } from "@/hooks/useCustomPlaylists";
+import { isDownloadActive } from "@/interface/playlistDownload";
 import type { Song } from "@/interface/song";
 import { cn } from "@/lib/utils";
 import { customPlaylistService, FAVORITES_ID } from "@/service/customPlaylist";
@@ -15,8 +15,8 @@ export function FavoriteSongButton({ song }: { song: Song }) {
   const [removing, setRemoving] = useState(false);
   const [error, setError] = useState("");
   const saved = favorites?.data?.contentSong.some((item) => item.song.videoId === song.videoId) ?? false;
-  const downloading = downloads.some((item) => item.playlistId === FAVORITES_ID &&
-    item.song.videoId === song.videoId && item.state === "downloading");
+  const downloading = downloads.some((item) => item.playlistIds.includes(FAVORITES_ID) &&
+    item.videoId === song.videoId && isDownloadActive(item));
   const adding = addition !== null || downloading;
   const marked = saved || adding;
   const disabled = !favorites || !!favorites.error || adding || removing;
@@ -32,17 +32,13 @@ export function FavoriteSongButton({ song }: { song: Song }) {
     if (!saved) {
       setAddition("saving");
       try {
-        await toast.promise(customPlaylistService.addSong(FAVORITES_ID, song), {
-          loading: { title: "Añadiendo a Favoritas…", description: song.title },
-          success: { title: "Canción añadida a Favoritas", description: song.title },
-          error: (error: unknown) => ({
-            title: "No se pudo añadir a Favoritas",
-            description: error instanceof Error ? error.message : "Puedes reintentar desde el reproductor.",
-          }),
-        });
+        await customPlaylistService.addSong(FAVORITES_ID, song);
         setAddition("committed");
-      } catch {
+      } catch (error) {
         setAddition(null);
+        if (!(error instanceof DOMException && error.name === "AbortError")) {
+          setError(error instanceof Error ? error.message : "No se pudo añadir a Favoritas.");
+        }
       }
       return;
     }

@@ -1,14 +1,16 @@
 import { useState } from "react";
-import { ArrowLeft, LoaderCircle, Pencil, Play, Trash } from "lucide-react";
+import { ArrowLeft, Pencil, Play, Trash } from "lucide-react";
 import { Link, useNavigate, useParams } from "react-router";
 
 import { SongRow } from "@/components/catalog/song-row";
+import { DownloadProgress } from "@/components/playlists/download-progress";
 import { PlaylistCover } from "@/components/playlists/playlist-cover";
 import { PlaylistDeleteDialog, PlaylistNameDialog } from "@/components/playlists/playlist-dialogs";
 import { Button } from "@/components/ui/button";
 import { usePlaylistDownloads, usePlaylistQuery } from "@/hooks/useCustomPlaylists";
 import { usePlayer } from "@/hooks/usePlayer";
 import type { CustomPlaylist } from "@/interface/customPlaylist";
+import { canRetryDownload } from "@/interface/playlistDownload";
 import { customPlaylistService, FAVORITES_ID } from "@/service/customPlaylist";
 
 function PlaylistDetail({ playlist }: { playlist: CustomPlaylist }) {
@@ -16,8 +18,9 @@ function PlaylistDetail({ playlist }: { playlist: CustomPlaylist }) {
   const [error, setError] = useState("");
   const { playCustomPlaylist, stopCustomPlaylist } = usePlayer();
   const navigate = useNavigate();
-  const downloads = usePlaylistDownloads().filter((download) => download.playlistId === playlist.id
-    && !playlist.contentSong.some(({ song }) => song.videoId === download.song.videoId));
+  const savedIds = new Set(playlist.contentSong.map(({ song }) => song.videoId));
+  const downloads = usePlaylistDownloads().filter((download) => download.playlistIds.includes(playlist.id)
+    && !savedIds.has(download.videoId));
 
   async function removeSong(videoId: string) {
     setError("");
@@ -76,23 +79,27 @@ function PlaylistDetail({ playlist }: { playlist: CustomPlaylist }) {
             </Button>
           </li>
         ))}
-        {downloads.map(({ song, state, error }) => (
-          <li key={song.videoId} className="flex flex-col gap-1">
-            <SongRow song={song} className="w-full">
-              {state === "downloading" ? (
-                <span role="status" className="flex items-center gap-2 text-xs text-muted-foreground">
-                  <LoaderCircle aria-hidden="true" className="size-4 motion-safe:animate-spin" /> Descargando…
-                </span>
-              ) : (
-                <Button variant="outline" size="sm"
-                  onClick={() => void customPlaylistService.addSong(playlist.id, song).catch(() => undefined)}>
-                  Reintentar
-                </Button>
-              )}
-            </SongRow>
-            {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
-          </li>
-        ))}
+        {downloads.map((download) => {
+          const { song, state, error } = download;
+          return (
+            <li key={song.videoId} className="flex flex-col gap-1">
+              <SongRow song={song} className="relative w-full overflow-hidden" wrapMetadata>
+                {canRetryDownload(download) ? (
+                  <div className="flex shrink-0 items-center gap-2">
+                    {state === "cancelled" && <span className="text-xs text-muted-foreground">Cancelada</span>}
+                    <Button variant="outline" size="sm"
+                      onClick={() => void customPlaylistService.addSong(playlist.id, song).catch(() => undefined)}>
+                      Reintentar
+                    </Button>
+                  </div>
+                ) : (
+                  <DownloadProgress download={download} placement="row" />
+                )}
+              </SongRow>
+              {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+            </li>
+          );
+        })}
       </ul>
     </>
   );

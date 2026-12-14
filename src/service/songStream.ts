@@ -6,6 +6,7 @@ import { pixisHttp } from "./pixisHttp";
 export interface SongStreamRequest {
   /** Identificador del video de YouTube Music. */
   videoid: string;
+  signal?: AbortSignal;
 }
 
 /**
@@ -16,10 +17,12 @@ export interface SongStreamRequest {
  */
 export async function getSongStream({
   videoid,
+  signal,
 }: SongStreamRequest): Promise<SongStream> {
   const response = await pixisHttp.post<string>(
     "song/streamdata",
     { videoid },
+    { signal },
   );
 
   if (response.status < 200 || response.status >= 300) {

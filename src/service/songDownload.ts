@@ -1,47 +1,94 @@
+import { assertAudioResponse, audioLength, downloadPercent } from "./downloadedAudio";
 import { pixisHttp } from "./pixisHttp";
+import { visitorDataService } from "./visitorData";
 
-interface SongDownloadRequest {
-  videoid: string;
-  signal?: AbortSignal;
-}
+const DEFAULT_THUMBNAIL_URL = "/song_300x300.png";
 
-async function requestFile(
-  { videoid, signal }: SongDownloadRequest,
-  media: "audio" | "thumbnail",
-): Promise<Blob> {
-  const response = await pixisHttp.post<Blob>(
-    "song/download",
-    { videoid, media },
-    { responseType: "blob", signal },
-  );
-
-  if (media === "thumbnail" && response.status === 404) {
-    const error: unknown = await response.data.text().then(JSON.parse).catch(() => null);
-    if (typeof error === "object" && error !== null &&
-        "code" in error && error.code === "SONG_MEDIA_NOT_FOUND") {
-      const fallback = await fetch("/song_300x300.png", { signal });
-      if (fallback.ok) return fallback.blob();
-    }
-  }
-
-  const expectedType = media === "audio" ? "audio/mp4" : "image/";
-  if (response.status !== 200 || !response.data.size || !response.data.type.startsWith(expectedType)) {
-    throw new Error(media === "audio" ? "No se pudo descargar el audio." : "No se pudo descargar la miniatura.");
-  }
-  return response.data;
-}
-
-export async function downloadSongFiles(request: SongDownloadRequest) {
-  const controller = new AbortController();
-  const download = { ...request, signal: controller.signal };
+export async function downloadThumbnail(thumbnailUrl: string | undefined, signal: AbortSignal): Promise<Blob> {
+  const url = thumbnailUrl?.trim() || DEFAULT_THUMBNAIL_URL;
+  const options: RequestInit = { signal, credentials: "omit" };
   try {
-    const [audio, thumbnail] = await Promise.all([
-      requestFile(download, "audio"),
-      requestFile(download, "thumbnail"),
-    ]);
-    return { audio, thumbnail };
+    let response = await fetch(url, options);
+    if (response.status === 404 && url !== DEFAULT_THUMBNAIL_URL) {
+      response = await fetch(DEFAULT_THUMBNAIL_URL, options);
+    }
+    if (response.status === 200) {
+      const image = await response.blob();
+      if (image.size && image.type.startsWith("image/")) return image;
+    }
+  } catch (error) {
+    signal.throwIfAborted();
+    throw new Error("No se pudo descargar la miniatura.", { cause: error });
+  }
+  throw new Error("No se pudo descargar la miniatura.");
+}
+
+const downloadErrors: Partial<Record<number, string>> = {
+  400: "El identificador de la canción no es válido para descargar audio.",
+  411: "La API no recibió los datos de visitante de Pixis. Puedes reintentar.",
+  404: "El audio de esta canción no está disponible.",
+  502: "El proveedor no pudo entregar el audio. Puedes reintentar.",
+  504: "La descarga del audio tardó demasiado. Puedes reintentar.",
+};
+
+async function getVisitorData(signal: AbortSignal) {
+  signal.throwIfAborted();
+  return new Promise<string>((resolve, reject) => {
+    const abort = () => reject(signal.reason);
+    signal.addEventListener("abort", abort, { once: true });
+    void visitorDataService.getOrCreate().then(resolve, reject).finally(() => signal.removeEventListener("abort", abort));
+  });
+}
+
+export async function downloadAudio(
+  videoid: string,
+  signal: AbortSignal,
+  onStart: () => Promise<void>,
+  onProgress: (percent: number) => Promise<void>,
+) {
+  const visitorData = await getVisitorData(signal);
+  signal.throwIfAborted();
+  const response = await fetch(pixisHttp.getUri({ url: "song/download" }), {
+    method: "POST",
+    headers: { "Content-Type": "application/json", visitorData },
+    body: JSON.stringify({ videoid, media: "audio" }),
+    signal,
+  });
+  if (!response.ok) {
+    await response.body?.cancel().catch(() => undefined);
+    throw new Error(downloadErrors[response.status] ?? `No se pudo descargar el audio (HTTP ${response.status}).`);
+  }
+  assertAudioResponse(response);
+  if (!response.body) throw new Error("El audio de esta canción no está disponible.");
+
+  const reader = response.body.getReader();
+  const length = audioLength(response);
+  const chunks: Uint8Array<ArrayBuffer>[] = [];
+  let received = 0;
+  let percent = 0;
+  try {
+    await onStart();
+    signal.throwIfAborted();
+    if (length !== undefined) await onProgress(0);
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      chunks.push(new Uint8Array(value));
+      received += value.byteLength;
+      if (length === undefined) continue;
+      const nextPercent = downloadPercent(received, length);
+      if (nextPercent === percent) continue;
+      percent = nextPercent;
+      await onProgress(percent);
+    }
+    if (!received || (length !== undefined && length !== received)) {
+      throw new Error("La descarga del audio está incompleta.");
+    }
+    return new Blob(chunks, { type: "audio/mp4" });
+  } catch (error) {
+    await reader.cancel().catch(() => undefined);
+    throw error;
   } finally {
-    // Cancela el otro archivo si una de las dos transferencias falla.
-    controller.abort();
+    reader.releaseLock();
   }
 }

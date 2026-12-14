@@ -98,7 +98,7 @@ export function SongOptionsSheet({ song, onArtistNavigate, onOptionsOpenChange }
           }
         }}>
         <DrawerTrigger render={<Button ref={trigger} variant="ghost" size="icon" aria-label={`Más opciones de ${song.title}`} />}>
-          <EllipsisVertical />
+          <EllipsisVertical className="size-6" />
         </DrawerTrigger>
         <DrawerContent>
           <DrawerHeader>
