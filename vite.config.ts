@@ -98,6 +98,9 @@ export default defineConfig(({ command, mode }) => {
         manifest: {
           name: 'Wrapper Music',
           short_name: 'Wrapper Music',
+          id: '/',
+          start_url: '/home',
+          scope: '/',
           description: 'This is an streaming and player music pwa',
           theme_color: '#151718',
         },

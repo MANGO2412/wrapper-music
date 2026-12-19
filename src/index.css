@@ -150,3 +150,111 @@
     color: #ffffff;
   }
 }
+
+@property --login-border-angle {
+  syntax: "<angle>";
+  inherits: false;
+  initial-value: 0deg;
+}
+
+@keyframes login-border-sweep {
+  to { --login-border-angle: 1turn; }
+}
+
+@layer components {
+  .login-screen {
+    --primary-foreground: var(--background);
+    background-color: var(--background);
+    background-image:
+      radial-gradient(ellipse at 50% 24%, var(--primary-soft), transparent 62%),
+      linear-gradient(to right, color-mix(in srgb, var(--border) 40%, transparent) 1px, transparent 1px),
+      linear-gradient(to bottom, color-mix(in srgb, var(--border) 40%, transparent) 1px, transparent 1px);
+    background-size: auto, 3rem 3rem, 3rem 3rem;
+  }
+
+  .login-card {
+    --card-foreground: var(--foreground);
+    --login-border-color: color-mix(in srgb, var(--primary) 46%, var(--border));
+    border: 1px solid var(--login-border-color);
+    box-shadow: 0 0 3rem color-mix(in srgb, var(--primary) 16%, transparent);
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .login-card {
+      border-color: transparent;
+      background:
+        linear-gradient(var(--card), var(--card)) padding-box,
+        conic-gradient(
+          from var(--login-border-angle),
+          var(--login-border-color) 0deg 284deg,
+          var(--primary) 332deg,
+          color-mix(in srgb, var(--primary-hover) 45%, var(--foreground)) 350deg,
+          var(--login-border-color) 360deg
+        ) border-box;
+      animation: login-border-sweep 4s linear infinite;
+    }
+  }
+
+  .landing {
+    --primary-foreground: var(--background);
+    --card-foreground: var(--foreground);
+  }
+
+  .landing-hero {
+    background-image: radial-gradient(
+      ellipse at 78% 52%,
+      color-mix(in srgb, var(--primary) 13%, transparent),
+      transparent 55%
+    );
+  }
+
+  .landing-carousel {
+    background-image: radial-gradient(
+      ellipse at 25% 70%,
+      var(--primary-soft),
+      transparent 65%
+    );
+  }
+}
+
+.landing-carousel-controls[data-slot="tabs-list"] {
+  height: auto;
+  gap: 0;
+}
+
+.landing-carousel-controls [data-slot="tabs-trigger"] {
+  width: 2.75rem;
+  height: 2.75rem;
+}
+
+.landing-carousel-controls [data-slot="tabs-trigger"]::after {
+  content: none;
+}
+
+.landing-carousel-dot {
+  width: 0.75rem;
+  height: 0.75rem;
+  border: 1px solid var(--muted-foreground);
+  border-radius: 100%;
+}
+
+.landing-carousel-controls [data-active] .landing-carousel-dot {
+  border-color: var(--primary);
+  background-color: var(--primary);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .landing-carousel-panel {
+    transition: opacity 150ms ease, transform 150ms ease;
+  }
+
+  .landing-carousel-panel[data-starting-style] {
+    opacity: 0;
+    transform: translateY(0.75rem);
+  }
+
+  .landing-carousel-panel[data-ending-style] {
+    opacity: 0;
+    transform: translateY(-0.75rem);
+  }
+}

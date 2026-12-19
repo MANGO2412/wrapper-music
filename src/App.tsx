@@ -5,7 +5,7 @@
  *
  * Responsabilidad (SRP): mapear rutas → páginas. Las tres páginas
  * principales viven dentro de MainLayout (header + barra de navegación);
- * "/" y cualquier ruta desconocida redirigen a /home.
+ * "/" redirige a /landing y las rutas desconocidas redirigen a /home.
  * ===========================================================================
  */
 
@@ -15,6 +15,7 @@ import { useEffect } from "react";
 import { customPlaylistService } from "@/service/customPlaylist";
 // Provider global del reproductor de audio (el audio persiste entre rutas).
 import { PlayerProvider } from "./context/player-provider";
+import { VisitorDataProvider } from "./context/visitor-data-provider";
 // Vista de reproducción global y mini reproductor de rutas sin navegación.
 import { PlaySong } from "./components/player/play-song";
 import { FooterPlayer } from "./components/player/footer-player";
@@ -22,6 +23,9 @@ import { FooterPlayer } from "./components/player/footer-player";
 import { MainLayout } from "./components/layout/main-layout";
 // Páginas de la aplicación (cada una con export default).
 import Home from "./pages/home";
+import LandingPage from "./pages/landing";
+import LoginPage from "./pages/login";
+import RegisterPage from "./pages/register";
 import Library from "./pages/library";
 import CustomPlaylistPage from "./pages/customPlaylist";
 import SearchPage from "./pages/search";
@@ -37,7 +41,7 @@ import { ARTIST_MORE_CONTENT_PATH } from "./lib/artistMoreContentNavigation";
  *   layout y, vía <Outlet />, la página hija que coincida con la URL.
  * - Navigate con replace evita dejar entradas inútiles en el historial.
  */
-export default function App() {
+function PlayerRoutes() {
   useEffect(() => {
     void customPlaylistService.initialize().catch((error) => {
       console.error("No se pudieron inicializar las playlists locales.", error);
@@ -45,10 +49,23 @@ export default function App() {
   }, []);
 
   return (
-    // PlayerProvider: el objeto Audio vive fuera de las rutas, por lo que la
-    // música sigue sonando aunque se cierre el drawer o se navegue.
-    <PlayerProvider>
-      <Routes>
+    <VisitorDataProvider>
+      <PlayerProvider>
+        <Outlet />
+        <PlaySong />
+      </PlayerProvider>
+    </VisitorDataProvider>
+  );
+}
+
+export default function App() {
+  return (
+    <Routes>
+      <Route path="/" element={<Navigate to="/landing" replace />} />
+      <Route path="/landing" element={<LandingPage />} />
+      <Route path="/login" element={<LoginPage />} />
+      <Route path="/register" element={<RegisterPage />} />
+      <Route element={<PlayerRoutes />}>
         {/* Páginas principales envueltas en el layout común. */}
         <Route element={<MainLayout />}>
           {/* /home: página Music (destino de la opción "Music" de la barra). */}
@@ -71,13 +88,9 @@ export default function App() {
           <Route path="/album" element={<AlbumPage />} />
           <Route path={ARTIST_MORE_CONTENT_PATH} element={<ArtistMoreContentPage />} />
         </Route>
-        {/* "/" redirige a /home (la opción Music es la página por defecto). */}
-        <Route path="/" element={<Navigate to="/home" replace />} />
         {/* Cualquier ruta desconocida cae en /home en lugar de pantalla vacía. */}
         <Route path="*" element={<Navigate to="/home" replace />} />
-      </Routes>
-      {/* Vista de reproducción global (se abre al seleccionar una canción). */}
-      <PlaySong />
-    </PlayerProvider>
+      </Route>
+    </Routes>
   );
 }
