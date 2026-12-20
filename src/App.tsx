@@ -13,6 +13,8 @@
 import { Navigate, Outlet, Route, Routes } from "react-router";
 import { useEffect } from "react";
 import { customPlaylistService } from "@/service/customPlaylist";
+import { resumePlaylistDownloads } from "@/service/playlistDownloads";
+import { RequireSession, SignedOutRoutes } from "@/components/layout/auth-routes";
 // Provider global del reproductor de audio (el audio persiste entre rutas).
 import { PlayerProvider } from "./context/player-provider";
 import { VisitorDataProvider } from "./context/visitor-data-provider";
@@ -26,6 +28,8 @@ import Home from "./pages/home";
 import LandingPage from "./pages/landing";
 import LoginPage from "./pages/login";
 import RegisterPage from "./pages/register";
+import ConfirmEmailPage from "./pages/confirm-email";
+import ForgotPasswordPage from "./pages/forgot-password";
 import Library from "./pages/library";
 import CustomPlaylistPage from "./pages/customPlaylist";
 import SearchPage from "./pages/search";
@@ -46,6 +50,14 @@ function PlayerRoutes() {
     void customPlaylistService.initialize().catch((error) => {
       console.error("No se pudieron inicializar las playlists locales.", error);
     });
+
+    function resumeDownloads() {
+      void resumePlaylistDownloads().catch(console.warn);
+    }
+
+    window.addEventListener("online", resumeDownloads);
+    resumeDownloads();
+    return () => window.removeEventListener("online", resumeDownloads);
   }, []);
 
   return (
@@ -61,35 +73,38 @@ function PlayerRoutes() {
 export default function App() {
   return (
     <Routes>
-      <Route path="/" element={<Navigate to="/landing" replace />} />
-      <Route path="/landing" element={<LandingPage />} />
-      <Route path="/login" element={<LoginPage />} />
-      <Route path="/register" element={<RegisterPage />} />
-      <Route element={<PlayerRoutes />}>
-        {/* Páginas principales envueltas en el layout común. */}
-        <Route element={<MainLayout />}>
-          {/* /home: página Music (destino de la opción "Music" de la barra). */}
-          <Route path="/home" element={<Home />} />
-          {/* /library: página Library (biblioteca). */}
-          <Route path="/library" element={<Library />} />
-          {/* /settings: página Settings (ajustes). */}
-          <Route path="/settings" element={<Settings />} />
-        </Route>
+      <Route element={<SignedOutRoutes />}>
+        <Route path="/" element={<Navigate to="/landing" replace />} />
+        <Route path="/landing" element={<LandingPage />} />
+        <Route path="/register" element={<RegisterPage />} />
+        <Route path="/confirm-email" element={<ConfirmEmailPage />} />
+        <Route path="/forgot-password/*" element={<ForgotPasswordPage />} />
+      </Route>
+      <Route element={<SignedOutRoutes restoreDestination />}>
+        <Route path="/login" element={<LoginPage />} />
+      </Route>
+      <Route element={<RequireSession />}>
+        <Route element={<PlayerRoutes />}>
+          <Route element={<MainLayout />}>
+            <Route path="/home" element={<Home />} />
+            <Route path="/library" element={<Library />} />
+            <Route path="/settings" element={<Settings />} />
+          </Route>
 
-        <Route element={
-          <>
-            <Outlet />
-            <FooterPlayer placement="viewport" />
-          </>
-        }>
-          <Route path="/library/playlist/:id" element={<CustomPlaylistPage />} />
-          <Route path="/search" element={<SearchPage />} />
-          <Route path="/artist" element={<ArtistPage />} />
-          <Route path="/album" element={<AlbumPage />} />
-          <Route path={ARTIST_MORE_CONTENT_PATH} element={<ArtistMoreContentPage />} />
+          <Route element={
+            <>
+              <Outlet />
+              <FooterPlayer placement="viewport" />
+            </>
+          }>
+            <Route path="/library/playlist/:id" element={<CustomPlaylistPage />} />
+            <Route path="/search" element={<SearchPage />} />
+            <Route path="/artist" element={<ArtistPage />} />
+            <Route path="/album" element={<AlbumPage />} />
+            <Route path={ARTIST_MORE_CONTENT_PATH} element={<ArtistMoreContentPage />} />
+          </Route>
+          <Route path="*" element={<Navigate to="/home" replace />} />
         </Route>
-        {/* Cualquier ruta desconocida cae en /home en lugar de pantalla vacía. */}
-        <Route path="*" element={<Navigate to="/home" replace />} />
       </Route>
     </Routes>
   );

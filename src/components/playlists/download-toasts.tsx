@@ -4,6 +4,7 @@ import { useLiveQuery } from "dexie-react-hooks";
 import { CachedImage } from "@/components/cached-image";
 import { Button } from "@/components/ui/button";
 import { toast } from "@/components/ui/toast";
+import { useAuth } from "@/context/auth-context";
 import { canCancelDownload, canRetryDownload, isDownloadActive, type PlaylistDownload } from "@/interface/playlistDownload";
 import { playlistDownloadRepository } from "@/lib/customPlaylistRepository";
 import { formatArtistNames } from "@/lib/formatArtistNames";
@@ -95,10 +96,19 @@ function DownloadToastBody() {
 type ToastType = "loading" | "error" | "cancelled" | "success";
 
 export function DownloadToasts({ children }: { children: ReactNode }) {
+  const { session } = useAuth();
+  return session ? <DownloadToastProvider>{children}</DownloadToastProvider> : children;
+}
+
+function DownloadToastProvider({ children }: { children: ReactNode }) {
   const downloads = useLiveQuery(() => playlistDownloadRepository.list().catch(() => undefined));
   const [groupIds, setGroupIds] = useState<string[]>([]);
   const previousAttempts = useRef<Map<string, string> | null>(null);
   const currentType = useRef<ToastType | undefined>(undefined);
+
+  useEffect(() => () => {
+    if (currentType.current) toast.close(DOWNLOAD_TOAST_ID);
+  }, []);
 
   useEffect(() => {
     if (!downloads) return;

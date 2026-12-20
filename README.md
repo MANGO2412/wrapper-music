@@ -1,5 +1,18 @@
 # React + TypeScript + Vite
 
+## Correo de recuperación de contraseña en Supabase
+
+En el proyecto de Supabase, abre **Authentication → Email Templates → Reset password**. Usa un asunto como «Código para recuperar tu contraseña» y publica este cuerpo HTML en el entorno correspondiente.
+
+```html
+<h2>Recupera tu contraseña de Wrapper Music</h2>
+<p>Ingresa este código en la pantalla de recuperación que tienes abierta.</p>
+<p><strong>{{ .Token }}</strong></p>
+<p>Si no solicitaste este código, puedes ignorar este correo.</p>
+```
+
+La app espera un código de seis dígitos. Conserva esa longitud en Supabase y usa `{{ .Token }}` como código del correo, sin un enlace de recuperación. Para enviar a usuarios fuera del equipo de Supabase, configura la entrega de correo con [SMTP propio o un proveedor compatible](https://supabase.com/docs/guides/auth/auth-smtp). Consulta los [requisitos para editar la plantilla](https://supabase.com/docs/guides/auth/auth-email-templates) según el plan del proyecto.
+
 ## Probar Pixis como PWA
 
 - **Desarrollo**. Ejecuta `pnpm dev` y abre `http://localhost:5173` en la PC para probar el registro del service worker y la instalación.
