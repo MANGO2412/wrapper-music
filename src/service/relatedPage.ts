@@ -13,13 +13,20 @@ export interface RelatedPageRequest {
  * SRP: esta capa solo se encarga de la comunicación HTTP y de serializar la
  * respuesta con la interfaz RelatedPage.
  */
-export async function getRelatedPage({videoid}: RelatedPageRequest): Promise<RelatedPage> {
-    const response = await pixisHttp.get<string>(`relationPage/${videoid}`);
+export async function getRelatedPage({videoid}: RelatedPageRequest, signal: AbortSignal): Promise<RelatedPage> {
+    const response = await pixisHttp.get<string>(`relationPage/${encodeURIComponent(videoid)}`, {
+        signal,
+        adapter: "fetch",
+        fetchOptions: { cache: "no-store" },
+    });
 
     if (response.status < 200 || response.status >= 300) {
         throw new Error(`Error fetching related page: ${response.status} ${response.statusText}`);
     }
 
-    // Serializer: la respuesta JSON se tipa con la interfaz RelatedPage.
-    return JSON.parse(response.data) as RelatedPage;
+    const catalog = JSON.parse(response.data) as RelatedPage | null;
+    if (!catalog || typeof catalog !== "object" || Array.isArray(catalog)) {
+        throw new Error("La API devolvió un catálogo no válido.");
+    }
+    return catalog;
 }

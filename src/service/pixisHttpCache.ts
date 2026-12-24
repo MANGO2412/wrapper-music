@@ -20,9 +20,7 @@ function isCacheableRequest(config: InternalAxiosRequestConfig) {
   if (config.responseType !== "text" || config.cancelToken) return false;
   if (config.signal && (!config.signal.addEventListener || !config.signal.removeEventListener)) return false;
 
-  const url = config.url ?? "";
-  if (config.method === "get") return /^relationPage\/[^/?#]+$/.test(url);
-  return config.method === "post" && CACHEABLE_POST_ROUTES.has(url);
+  return config.method === "post" && CACHEABLE_POST_ROUTES.has(config.url ?? "");
 }
 
 function isCacheableResponse(response: AxiosResponse): response is AxiosResponse<string> {

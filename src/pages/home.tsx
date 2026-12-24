@@ -19,22 +19,36 @@ import { SongItem, SongItemSkeleton } from "@/components/catalog/song-item";
 import { AlbumItem, AlbumItemSkeleton } from "@/components/catalog/album-item";
 // Item de artista + su skeleton de carga.
 import { ArtistItem, ArtistItemSkeleton } from "@/components/catalog/artist-item";
+import { Button } from "@/components/ui/button";
+import { useAuth } from "@/context/auth-context";
+import { parseFavoriteSongVideoId } from "@/service/auth";
 
 // Cantidad de skeletons por sección mientras la lista está vacía.
 const SKELETON_COUNT = 5;
+const DEFAULT_RELATED_VIDEO_ID = "K1FlAphL2p8";
 
 /**
  * Página de inicio: catálogo de selección rápida, álbumes y artistas.
  */
 export default function Home() {
-  // Hook con la llamada exacta requerida: datos relacionados al video
-  // "K1FlAphL2p8" de YouTube Music.
-  const { relatedAlbums, relatedSongs, relatedArtists } = useRelatedPage({
-    videoid: "K1FlAphL2p8",
+  const { session } = useAuth();
+  const user = session?.user;
+  const videoid = parseFavoriteSongVideoId(user?.user_metadata.favorite_song_videoid) ?? DEFAULT_RELATED_VIDEO_ID;
+  const { catalog, error, retry } = useRelatedPage({
+    userId: user?.id,
+    videoid,
   });
 
-  // El hook entrega las canciones agrupadas (Song[][]); el catálogo las
-  // necesita como lista plana (Song[]) para renderizarlas una por una.
+  if (error && !catalog) {
+    return (
+      <main className="mx-auto flex w-full max-w-5xl flex-col items-start gap-4 p-6">
+        <p role="alert">No se pudo cargar el catálogo de Inicio.</p>
+        <Button variant="outline" onClick={retry}>Reintentar</Button>
+      </main>
+    );
+  }
+
+  const { relatedAlbums, relatedSongs, relatedArtists } = catalog ?? {};
   const songs = relatedSongs ?? [];
 
   // Render principal: tres categorías del catálogo.

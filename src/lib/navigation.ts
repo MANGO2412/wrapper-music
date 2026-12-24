@@ -23,7 +23,7 @@ import type { LucideIcon } from "lucide-react";
 // Iconos importados como OBJETOS (referencias a componentes de React), nunca
 // como strings: así el JSX los renderiza directamente y TypeScript valida que
 // cada opción lleve un icono real (regla de iconos del skill shadcn).
-import { EighthNotes, LibraryBig, Settings } from "lucide-react";
+import { CircleUserRound, EighthNotes, LibraryBig } from "lucide-react";
 
 /**
  * Contrato de una opción de navegación.
@@ -49,6 +49,6 @@ export const NAV_ITEMS: readonly NavItem[] = [
   { labelText: "Musica", icon: EighthNotes, page: "/home" },
   // Library → biblioteca de canciones (se sirve en pages/library.tsx).
   { labelText: "Libreria", icon: LibraryBig, page: "/library" },
-  // Settings → ajustes de la aplicación (se sirve en pages/settings.tsx).
-  { labelText: "Ajustes", icon: Settings, page: "/settings" },
+  // Cuenta → sesión del usuario (se sirve en pages/settings.tsx).
+  { labelText: "Cuenta", icon: CircleUserRound, page: "/account" },
 ];

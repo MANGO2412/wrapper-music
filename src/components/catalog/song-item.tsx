@@ -65,7 +65,7 @@ export function SongItem({
       {showOptions && (
         // stopPropagation: el ⋮ abre solo sus opciones, no reproduce.
         <ItemActions onClick={(event) => event.stopPropagation()}>
-          <SongOptionsSheet song={song} />
+          <SongOptionsSheet song={song} allowPin />
         </ItemActions>
       )}
     </SongRow>

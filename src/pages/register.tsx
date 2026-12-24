@@ -2,6 +2,7 @@ import { useNavigate } from "react-router";
 
 import { AuthForm, PasswordField } from "@/components/layout/auth-form";
 import { Input } from "@/components/ui/input";
+import { generateAvatarUrl } from "@/lib/avatar";
 import { authService } from "@/service/auth";
 
 export default function RegisterPage() {
@@ -14,8 +15,10 @@ export default function RegisterPage() {
       submitLabel="Crear cuenta"
       errorTitle="No se pudo completar el registro"
       onSubmit={async (fields) => {
+        const username = String(fields.get("username") ?? "");
         await authService.register({
-          username: String(fields.get("username") ?? ""),
+          username,
+          avatarUrl: generateAvatarUrl(username),
           email: String(fields.get("email") ?? ""),
           password: String(fields.get("password") ?? ""),
           confirmation: String(fields.get("confirmation") ?? ""),

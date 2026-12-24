@@ -21,6 +21,12 @@ function requireAuthClient() {
   return supabaseAuth;
 }
 
+export function parseFavoriteSongVideoId(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const videoId = value.trim();
+  return /^[A-Za-z0-9_-]+$/.test(videoId) ? videoId : null;
+}
+
 interface Credentials {
   email: string;
   password: string;
@@ -29,6 +35,7 @@ interface Credentials {
 interface Registration extends Credentials {
   confirmation: string;
   username: string;
+  avatarUrl: string;
   age: number;
 }
 
@@ -43,7 +50,7 @@ export const authService = {
     }
   },
 
-  async register({ email, password, confirmation, username, age }: Registration) {
+  async register({ email, password, confirmation, username, avatarUrl, age }: Registration) {
     if (password !== confirmation) throw new AuthInputError("Las contraseñas no coinciden.");
 
     const name = username.trim();
@@ -56,7 +63,7 @@ export const authService = {
       email: email.trim(),
       password,
       options: {
-        data: { username: name, age },
+        data: { username: name, age, avatar_url: avatarUrl },
         emailRedirectTo: new URL("/login", window.location.origin).href,
       },
     });
@@ -69,6 +76,48 @@ export const authService = {
 
   async signOut() {
     const { error } = await requireAuthClient().signOut({ scope: "local" });
+    if (error) throw error;
+  },
+
+  async updateUsername(username: string) {
+    const name = username.trim();
+    if (!name) throw new AuthInputError("Ingresa un nombre de usuario.");
+
+    const { error } = await requireAuthClient().updateUser({ data: { username: name } });
+    if (error) throw error;
+  },
+
+  async updateFavoriteSong(videoId: string) {
+    const favoriteSongVideoId = parseFavoriteSongVideoId(videoId);
+    if (!favoriteSongVideoId) throw new AuthInputError("La canción no tiene un identificador válido.");
+
+    const { error } = await requireAuthClient().updateUser({
+      data: { favorite_song_videoid: favoriteSongVideoId },
+    });
+    if (error) throw error;
+  },
+
+  async updatePassword({ currentPassword, password, confirmation, nonce }: {
+    currentPassword: string;
+    password: string;
+    confirmation: string;
+    nonce?: string;
+  }) {
+    if (!currentPassword || !password) throw new AuthInputError("Ingresa la contraseña actual y la nueva.");
+    if (password !== confirmation) throw new AuthInputError("Las contraseñas no coinciden.");
+
+    const { error } = await requireAuthClient().updateUser({
+      current_password: currentPassword,
+      password,
+      nonce,
+    });
+    if (error?.code === "reauthentication_needed") return "code-required";
+    if (error) throw error;
+    return "updated";
+  },
+
+  async requestPasswordChangeCode() {
+    const { error } = await requireAuthClient().reauthenticate();
     if (error) throw error;
   },
 };
@@ -123,6 +172,10 @@ export function createPasswordRecovery(email: string) {
 }
 
 const authErrors: Record<string, string> = {
+  current_password_required: "Ingresa tu contraseña actual.",
+  current_password_mismatch: "La contraseña actual es incorrecta.",
+  current_password_invalid: "La contraseña actual es incorrecta.",
+  reauthentication_not_valid: "El código es incorrecto o venció. Compruébalo o solicita otro.",
   invalid_credentials: "El correo o la contraseña no son correctos.",
   email_not_confirmed: "Confirma tu correo antes de iniciar sesión.",
   weak_password: "Elige una contraseña que cumpla los requisitos de seguridad.",

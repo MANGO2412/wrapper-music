@@ -1,53 +1,50 @@
-import {useEffect, useState} from "react";
+import { useEffect, useState } from "react";
 
-import type {RelatedPage} from "@/interface/relatedPage";
-import {getRelatedPage} from "@/service/relatedPage";
+import type { RelatedPage } from "@/interface/relatedPage";
+import { getRelatedPage } from "@/service/relatedPage";
 
-const INITIAL_RELATED_PAGE: RelatedPage = {
-    relatedSongs: [],
-    relatedAlbums: [],
-    relatedArtists: []
-};
+const lastCatalogByUser = new Map<string, RelatedPage>();
 
-/**
- * Hook que obtiene el contenido relacionado a un videoId desde la API de
- * Pixis (GET /v1/relationPage/:videoid).
- *
- * SRP: solo orquesta el estado de React y delega la petición HTTP al servicio
- * getRelatedPage.
- */
-export default function useRelatedPage({videoid}: {videoid: string}) {
-    const [relatedPage, setRelatedPage] = useState<RelatedPage>(INITIAL_RELATED_PAGE);
-    const [isLoading, setIsLoading] = useState<boolean>(true);
-    const [error, setError] = useState<Error | null>(null);
+interface RelatedPageResult {
+  userId: string;
+  videoid: string;
+  attempt: number;
+  error: Error | null;
+}
 
-    useEffect(() => {
-        let isCancelled = false;
+export default function useRelatedPage({ userId, videoid }: { userId?: string; videoid: string }) {
+  const [attempt, setAttempt] = useState(0);
+  const [result, setResult] = useState<RelatedPageResult | null>(null);
 
-        async function loadRelatedPage() {
-            setIsLoading(true);
-            setError(null);
+  useEffect(() => {
+    if (!userId) return;
+    const controller = new AbortController();
 
-            try {
-                const data = await getRelatedPage({videoid});
-                if (!isCancelled) setRelatedPage(data);
-            } catch (err) {
-                if (!isCancelled) setError(err as Error);
-            } finally {
-                if (!isCancelled) setIsLoading(false);
-            }
-        }
+    void getRelatedPage({ videoid }, controller.signal)
+      .then((catalog) => {
+        if (controller.signal.aborted) return;
+        lastCatalogByUser.set(userId, catalog);
+        setResult({ userId, videoid, attempt, error: null });
+      })
+      .catch((error: unknown) => {
+        if (controller.signal.aborted) return;
+        setResult({
+          userId,
+          videoid,
+          attempt,
+          error: error instanceof Error ? error : new Error(String(error)),
+        });
+      });
 
-        loadRelatedPage();
+    return () => controller.abort();
+  }, [userId, videoid, attempt]);
 
-        return () => {
-            isCancelled = true;
-        };
-    }, [videoid]);
-
-    return {
-        ...relatedPage,
-        isLoading,
-        error
-    };
+  const currentResult = result && result.userId === userId && result.videoid === videoid && result.attempt === attempt
+    ? result
+    : null;
+  return {
+    catalog: userId ? lastCatalogByUser.get(userId) : undefined,
+    error: currentResult?.error ?? null,
+    retry: () => setAttempt((previous) => previous + 1),
+  };
 }

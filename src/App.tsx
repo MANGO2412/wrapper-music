@@ -36,7 +36,7 @@ import SearchPage from "./pages/search";
 import ArtistPage from "./pages/artist";
 import AlbumPage from "./pages/album";
 import ArtistMoreContentPage from "./pages/morecontent";
-import Settings from "./pages/settings";
+import AccountPage from "./pages/settings";
 import { ARTIST_MORE_CONTENT_PATH } from "./lib/artistMoreContentNavigation";
 
 /**
@@ -88,7 +88,7 @@ export default function App() {
           <Route element={<MainLayout />}>
             <Route path="/home" element={<Home />} />
             <Route path="/library" element={<Library />} />
-            <Route path="/settings" element={<Settings />} />
+            <Route path="/account" element={<AccountPage />} />
           </Route>
 
           <Route element={
