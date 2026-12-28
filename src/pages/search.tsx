@@ -14,12 +14,13 @@
  * ===========================================================================
  */
 
-import { useEffect, useState, type FormEvent } from "react";
+import { useState, type FormEvent } from "react";
+import { useLiveQuery } from "dexie-react-hooks";
 // useNavigate: historial del navegador para volver a la página anterior.
 // useSearchParams: lee/escribe el query de la URL (/search?query=...).
 import { useLocation, useNavigate, useSearchParams } from "react-router";
 // Iconos de lucide-react (objetos, no strings).
-import { ArrowLeft, ArrowUpRight, Search, X } from "lucide-react";
+import { ArrowLeft, ArrowUpRight, RotateCcwClock, Search, X } from "lucide-react";
 
 // Input Group de shadcn: input con addons/botones integrados.
 import {
@@ -49,11 +50,14 @@ import {
 } from "@/components/ui/empty";
 // Vista de resultados con filtros (tabs).
 import { SearchResults } from "@/components/search/search-results";
+import { useAuth } from "@/context/auth-context";
 // Hook con las sugerencias recomendadas (debounce + fetch).
 import useSearchSuggestions from "@/hooks/useSearchSuggestions";
+import { normalizeSearchTerm, searchHistoryRepository } from "@/lib/customPlaylistRepository";
 
 // Cantidad de skeletons mientras se obtienen las sugerencias.
 const SKELETON_COUNT = 6;
+const VISIBLE_HISTORY_LIMIT = 8;
 
 /**
  * Placeholder con la misma forma que una fila de sugerencia real.
@@ -86,9 +90,25 @@ export default function SearchPage() {
   const navigationDraft: unknown = location.state?.searchDraft;
   const searchDraft =
     !hasQuery && typeof navigationDraft === "string" ? navigationDraft : undefined;
+  const { session } = useAuth();
+  const accountId = session?.user.id;
 
-  // Valor actual del input (controlado).
-  const [searchQuery, setSearchQuery] = useState(searchDraft ?? query);
+  const initialQuery = searchDraft ?? query;
+  const [inputSeed, setInputSeed] = useState(initialQuery);
+  const [searchQuery, setSearchQuery] = useState(initialQuery);
+  if (inputSeed !== initialQuery) {
+    setInputSeed(initialQuery);
+    setSearchQuery(initialQuery);
+  }
+
+  const history = useLiveQuery(async () => {
+    if (!accountId) return;
+    const entries = await searchHistoryRepository.list(accountId).catch(() => []);
+    return { accountId, entries };
+  }, [accountId]);
+  const activeHistory = history?.accountId === accountId ? history?.entries : undefined;
+  const filter = normalizeSearchTerm(searchQuery);
+  const recent = activeHistory?.filter(({ key }) => key.includes(filter)).slice(0, VISIBLE_HISTORY_LIMIT) ?? [];
 
   // Sugerencias en vivo: solo se consultan en la vista sin query.
   const {
@@ -99,12 +119,20 @@ export default function SearchPage() {
     searchQuery: hasQuery ? "" : searchQuery,
   });
 
-  const navigate = useNavigate();
+  const knownTerms = new Set(activeHistory?.map(({ key }) => key));
+  const freshSuggestions = new Map<string, string>();
+  if (!accountId || activeHistory) {
+    for (const suggestion of suggestions) {
+      const key = normalizeSearchTerm(suggestion);
+      if (key && !knownTerms.has(key) && !freshSuggestions.has(key)) freshSuggestions.set(key, suggestion);
+    }
+  }
+  const rows = [
+    ...recent.map(({ key, text }) => ({ key, text, fromHistory: true })),
+    ...Array.from(freshSuggestions, ([key, text]) => ({ key, text, fromHistory: false })),
+  ];
 
-  // Sincroniza el input con la consulta de resultados o el texto de sugerencias.
-  useEffect(() => {
-    setSearchQuery(searchDraft ?? query);
-  }, [query, searchDraft]);
+  const navigate = useNavigate();
 
   /**
    * Navega a la vista de resultados. Sin texto vuelve a /search (sugerencias).
@@ -117,6 +145,11 @@ export default function SearchPage() {
       return;
     }
 
+    if (accountId) {
+      void searchHistoryRepository.record(accountId, normalizedValue).catch(() => {
+        console.warn("No se pudo guardar la búsqueda en el historial local.");
+      });
+    }
     navigate(`/search?query=${encodeURIComponent(normalizedValue)}`);
   }
 
@@ -191,28 +224,17 @@ export default function SearchPage() {
         <SearchResults key={query} query={query} />
       ) : (
         <>
-          {/* Loader: skeletons con la forma de las sugerencias. */}
-          {isLoading && (
-            <ItemGroup>
-              {Array.from({ length: SKELETON_COUNT }, (_, index) => (
-                <SearchSuggestionSkeleton
-                  key={`suggestion-skeleton-${index}`}
-                />
-              ))}
-            </ItemGroup>
-          )}
-
           {/* Lista de sugerencias: icono | valor | icono (clic → resultados). */}
-          {!isLoading && suggestions.length > 0 && (
+          {rows.length > 0 && (
             <ItemGroup>
-              {suggestions.map((suggestion) => (
+              {rows.map(({ key, text, fromHistory }) => (
                 <Item
-                  key={suggestion}
+                  key={key}
                   // Fila semántica pulsable: navega a los resultados.
                   render={
                     <button
                       type="button"
-                      onClick={() => navigateToResults(suggestion)}
+                      onClick={() => navigateToResults(text)}
                     />
                   }
                   className="w-full cursor-pointer text-left hover:bg-muted"
@@ -221,18 +243,31 @@ export default function SearchPage() {
                     <Search className="text-muted-foreground" />
                   </ItemMedia>
                   <ItemContent>
-                    <ItemTitle>{suggestion}</ItemTitle>
+                    <ItemTitle>
+                      {fromHistory && <span className="sr-only">Búsqueda reciente: </span>}
+                      {text}
+                    </ItemTitle>
                   </ItemContent>
                   <ItemActions>
-                    <ArrowUpRight className="size-4 text-muted-foreground" />
+                    {fromHistory
+                      ? <RotateCcwClock aria-hidden="true" className="size-4 text-muted-foreground" />
+                      : <ArrowUpRight aria-hidden="true" className="size-4 text-muted-foreground" />}
                   </ItemActions>
                 </Item>
               ))}
             </ItemGroup>
           )}
 
+          {isLoading && (
+            <ItemGroup>
+              {Array.from({ length: SKELETON_COUNT }, (_, index) => (
+                <SearchSuggestionSkeleton key={`suggestion-skeleton-${index}`} />
+              ))}
+            </ItemGroup>
+          )}
+
           {/* Estado de error: solo si no hay sugerencias que mostrar. */}
-          {error && !isLoading && suggestions.length === 0 && (
+          {error && rows.length === 0 && (!accountId || activeHistory) && (
             <Empty>
               <EmptyHeader>
                 <EmptyMedia variant="icon">

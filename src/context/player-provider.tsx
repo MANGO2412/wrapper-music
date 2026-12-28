@@ -21,6 +21,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import { liveQuery } from "dexie";
 
 import {
   PlaybackDebugContext,
@@ -54,6 +55,14 @@ function getArtistNames(song: Song): string {
 
 function createQueueItem(song: Song, index: number, queuedManually = false): PlaylistItem {
   return { index, params: "", playlistId: song.playlistId ?? "", song, queuedManually };
+}
+
+function reorderLocalQueue(queue: PlaylistItem[], savedTracks: PlaylistItem[]) {
+  const order = new Map(savedTracks.map(({ song }, index) => [song.videoId, index]));
+  const isReorderable = (item: PlaylistItem) => !item.queuedManually && order.has(item.song.videoId);
+  const sorted = queue.filter(isReorderable).sort((a, b) => order.get(a.song.videoId)! - order.get(b.song.videoId)!);
+  let sortedIndex = 0;
+  return queue.map((item) => isReorderable(item) ? sorted[sortedIndex++] : item);
 }
 
 function getDiagnosticTrackId(videoId: string): string {
@@ -138,8 +147,7 @@ const LOCAL_ARTWORK_FALLBACK: MediaImage = {
   sizes: "300x300",
 };
 
-async function prepareLocalArtwork(thumbnail: Blob): Promise<MediaImage> {
-  const size = 512;
+async function prepareLocalArtwork(thumbnail: Blob): Promise<MediaImage[]> {
   const type = "image/jpeg";
   const url = URL.createObjectURL(thumbnail);
   try {
@@ -148,19 +156,22 @@ async function prepareLocalArtwork(thumbnail: Blob): Promise<MediaImage> {
     await image.decode();
 
     const canvas = document.createElement("canvas");
-    canvas.width = canvas.height = size;
     const context = canvas.getContext("2d");
     if (!context || !image.naturalWidth || !image.naturalHeight) {
       throw new Error("Could not prepare local artwork");
     }
 
-    const scale = size / Math.max(image.naturalWidth, image.naturalHeight);
-    const width = image.naturalWidth * scale;
-    const height = image.naturalHeight * scale;
-    context.fillStyle = "#000";
-    context.fillRect(0, 0, size, size);
-    context.drawImage(image, (size - width) / 2, (size - height) / 2, width, height);
-    return { src: canvas.toDataURL(type, 0.85), type, sizes: `${size}x${size}` };
+    // Chromium's system and toolbar controls prefer different artwork sizes.
+    return [150, 512].map((size) => {
+      canvas.width = canvas.height = size;
+      const scale = size / Math.max(image.naturalWidth, image.naturalHeight);
+      const width = image.naturalWidth * scale;
+      const height = image.naturalHeight * scale;
+      context.fillStyle = "#000";
+      context.fillRect(0, 0, size, size);
+      context.drawImage(image, (size - width) / 2, (size - height) / 2, width, height);
+      return { src: canvas.toDataURL(type, 0.85), type, sizes: `${size}x${size}` };
+    });
   } finally {
     URL.revokeObjectURL(url);
   }
@@ -502,9 +513,9 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
           metadata.artwork = [fallback];
           if (localThumbnail?.size) {
             const request = streamRequest.current;
-            void prepareLocalArtwork(localThumbnail).then((image) => {
+            void prepareLocalArtwork(localThumbnail).then((artwork) => {
               if (streamRequest.current === request && navigator.mediaSession.metadata === metadata) {
-                metadata.artwork = [image, fallback];
+                metadata.artwork = artwork;
               }
             }).catch(() => {
               // La sesión ya tiene la imagen de reserva si no se puede decodificar la portada.
@@ -787,6 +798,33 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     preparedTrack.current = null;
     if (prepared) releaseAudioSource(prepared.audio);
   }, []);
+
+  useEffect(() => {
+    if (!customPlaylistId) return;
+    const subscription = liveQuery(() => customPlaylistService.get(customPlaylistId)).subscribe({
+      next: (savedPlaylist) => {
+        const snapshot = snapshotRef.current;
+        const previous = playlistRef.current;
+        if (!savedPlaylist || activeCustomPlaylist.current !== customPlaylistId ||
+            snapshot?.customPlaylistId !== customPlaylistId || snapshot.playlist !== previous) return;
+
+        const activeItem = previous[snapshot.index];
+        if (!activeItem || activeItem.song.videoId !== snapshot.track.videoId) return;
+        const reordered = reorderLocalQueue(previous, savedPlaylist.contentSong);
+        if (reordered.every((item, index) => item === previous[index])) return;
+
+        const index = reordered.indexOf(activeItem);
+        const items = reordered.map((item, queueIndex) => ({ ...item, index: queueIndex }));
+        discardPreparedTrack();
+        snapshotRef.current = { ...snapshot, playlist: items, index };
+        replacePlaylist(items);
+        setCurrentTrackIndex(index);
+        savePlaybackSnapshot();
+      },
+      error: (error: unknown) => console.warn("Could not observe the active playlist order:", error),
+    });
+    return () => subscription.unsubscribe();
+  }, [customPlaylistId, discardPreparedTrack, replacePlaylist, savePlaybackSnapshot]);
 
   const discardContinuousAudio = useCallback(() => {
     const session = continuous.current;

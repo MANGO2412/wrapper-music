@@ -28,7 +28,9 @@ export const customPlaylistService = {
   get: repository.get,
   getMedia: repository.getMedia,
   addSong: addSongToPlaylist,
+  moveSong: repository.moveSong,
   removeSong: repository.removeSong,
+  removeFailedDownload: repository.removeFailedDownload,
   delete: repository.delete,
 
   async create(name: string) {

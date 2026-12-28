@@ -6,9 +6,12 @@ import {getSearchSuggestions} from "@/service/searchSuggestions";
 /** Tiempo de espera tras la última tecla antes de consultar al backend. */
 const DEBOUNCE_MS = 400;
 
-const INITIAL_SEARCH_SUGGESTIONS: SearchSuggestions = {
-    suggestions: []
-};
+const EMPTY_SUGGESTIONS: string[] = [];
+
+interface SuggestionResponse extends SearchSuggestions {
+    query: string;
+    error: Error | null;
+}
 
 /**
  * Hook que obtiene las sugerencias de búsqueda recomendadas para un query
@@ -19,43 +22,27 @@ const INITIAL_SEARCH_SUGGESTIONS: SearchSuggestions = {
  * cancela las peticiones obsoletas con AbortController.
  */
 export default function useSearchSuggestions({searchQuery}: {searchQuery: string}) {
-    const [searchSuggestions, setSearchSuggestions] = useState<SearchSuggestions>(INITIAL_SEARCH_SUGGESTIONS);
-    const [isLoading, setIsLoading] = useState<boolean>(false);
-    const [error, setError] = useState<Error | null>(null);
+    const query = searchQuery.trim();
+    const [response, setResponse] = useState<SuggestionResponse | null>(null);
 
     useEffect(() => {
-        const normalizedQuery = searchQuery.trim();
-
-        // Sin texto no hay nada que consultar (el backend rechaza queries vacíos).
-        if (!normalizedQuery) {
-            setSearchSuggestions(INITIAL_SEARCH_SUGGESTIONS);
-            setIsLoading(false);
-            setError(null);
-            return;
-        }
-
-        // El loader se muestra desde que se escribe hasta que llega la respuesta.
-        setIsLoading(true);
-        setError(null);
+        if (!query) return;
 
         const controller = new AbortController();
         const timeoutId = setTimeout(async () => {
             try {
                 const data = await getSearchSuggestions({
-                    searchQuery: normalizedQuery,
+                    searchQuery: query,
                     signal: controller.signal
                 });
 
                 if (controller.signal.aborted) return;
-                setSearchSuggestions(data);
+                setResponse({ query, suggestions: data.suggestions, error: null });
             } catch (err) {
                 // AbortError = petición reemplazada por una más reciente: se ignora.
                 if (controller.signal.aborted) return;
 
-                setError(err as Error);
-                setSearchSuggestions(INITIAL_SEARCH_SUGGESTIONS);
-            } finally {
-                if (!controller.signal.aborted) setIsLoading(false);
+                setResponse({ query, suggestions: EMPTY_SUGGESTIONS, error: err as Error });
             }
         }, DEBOUNCE_MS);
 
@@ -63,11 +50,12 @@ export default function useSearchSuggestions({searchQuery}: {searchQuery: string
             clearTimeout(timeoutId);
             controller.abort();
         };
-    }, [searchQuery]);
+    }, [query]);
 
+    const currentResponse = response?.query === query ? response : null;
     return {
-        ...searchSuggestions,
-        isLoading,
-        error
+        suggestions: currentResponse?.suggestions ?? EMPTY_SUGGESTIONS,
+        isLoading: Boolean(query && !currentResponse),
+        error: currentResponse?.error ?? null,
     };
 }

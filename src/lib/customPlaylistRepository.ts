@@ -18,19 +18,65 @@ interface StoredVisitorData {
   value: string;
 }
 
+interface SearchHistoryEntry {
+  accountId: string;
+  key: string;
+  text: string;
+  searchedAt: number;
+}
+
+const SEARCH_HISTORY_LIMIT = 50;
+
 class PlaylistDatabase extends Dexie {
   playlists!: Table<StoredPlaylist, string>;
   media!: Table<PlaylistMedia, string>;
   visitorData!: Table<StoredVisitorData, StoredVisitorData["id"]>;
   downloads!: Table<StoredPlaylistDownload, string>;
+  searchistory!: Table<SearchHistoryEntry, [string, string]>;
 
   constructor() {
     super("pixis-playlists");
-    this.version(3).stores({ playlists: "id, &nameKey", media: "videoId", visitorData: "id", downloads: "videoId, &attemptId, state, *playlistIds" });
+    this.version(4).stores({
+      playlists: "id, &nameKey",
+      media: "videoId",
+      visitorData: "id",
+      downloads: "videoId, &attemptId, state, *playlistIds",
+      searchistory: "[accountId+key], [accountId+searchedAt]",
+    });
   }
 }
 
 const db = new PlaylistDatabase();
+
+export function normalizeSearchTerm(text: string) {
+  return text.trim().normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
+}
+
+function searchHistoryByRecency(accountId: string) {
+  return db.searchistory.where("[accountId+searchedAt]")
+    .between([accountId, Dexie.minKey], [accountId, Dexie.maxKey]).reverse();
+}
+
+export const searchHistoryRepository = {
+  list(accountId: string) {
+    return searchHistoryByRecency(accountId).limit(SEARCH_HISTORY_LIMIT).toArray();
+  },
+
+  async record(accountId: string, value: string) {
+    const text = value.trim();
+    const key = normalizeSearchTerm(text);
+    if (!key) return;
+
+    await db.transaction("rw", db.searchistory, async () => {
+      const latest = await searchHistoryByRecency(accountId).first();
+      const searchedAt = Math.max(Date.now(), (latest?.searchedAt ?? 0) + 1);
+      await db.searchistory.put({ accountId, key, text, searchedAt });
+
+      const excess = await searchHistoryByRecency(accountId).offset(SEARCH_HISTORY_LIMIT).primaryKeys();
+      if (excess.length) await db.searchistory.bulkDelete(excess);
+    });
+  },
+};
 
 export function isYoutubeVisitorData(value: unknown): value is string {
   return typeof value === "string" && /^Cg[ts][\x21-\x7e]+$/.test(value);
@@ -144,6 +190,30 @@ export const customPlaylistRepository = {
     return db.media.get(videoId);
   },
 
+  moveSong(playlistId: string, videoId: string, referenceId: string, placement: "before" | "after") {
+    return db.transaction("rw", db.playlists, async () => {
+      if (videoId === referenceId) return;
+      const playlist = await db.playlists.get(playlistId);
+      if (!playlist) return;
+
+      const contentSong = [...playlist.contentSong];
+      const from = contentSong.findIndex(({ song }) => song.videoId === videoId);
+      if (from < 0) return;
+      const [item] = contentSong.splice(from, 1);
+      const referenceIndex = contentSong.findIndex(({ song }) => song.videoId === referenceId);
+      if (referenceIndex < 0) return;
+      const to = referenceIndex + Number(placement === "after");
+      if (from === to) return;
+
+      contentSong.splice(to, 0, item);
+      await db.playlists.put({
+        ...playlist,
+        contentSong: contentSong.map((entry, index) => ({ ...entry, index })),
+        updated_at: new Date(),
+      });
+    });
+  },
+
   removeSong(id: string, videoId: string) {
     // Las referencias y los archivos cambian juntos incluso si hay otra pestaña abierta.
     return db.transaction("rw", db.playlists, db.media, db.downloads, async () => {
@@ -155,6 +225,13 @@ export const customPlaylistRepository = {
       const job = await db.downloads.get(videoId);
       if (job?.state === "completed") await removeDownloadDestination(job, id);
       await removeUnusedMedia([videoId]);
+    });
+  },
+
+  removeFailedDownload(playlistId: string, attemptId: string) {
+    return db.transaction("rw", db.downloads, async () => {
+      const job = await db.downloads.where("attemptId").equals(attemptId).first();
+      if (job?.state === "failed") await removeDownloadDestination(job, playlistId);
     });
   },
 };
