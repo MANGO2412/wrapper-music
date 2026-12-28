@@ -1,5 +1,21 @@
 # React + TypeScript + Vite
 
+## Confirmación de correo al crear una cuenta
+
+En el proyecto Supabase que usa cada entorno, abre **Authentication → Sign In / Providers → Email** y activa **Confirm email**. En **Authentication → SMTP Settings**, configura el proveedor SMTP con un remitente verificado. La entrega integrada de Supabase está limitada a direcciones del equipo del proyecto. [Configuración de SMTP](https://supabase.com/docs/guides/auth/auth-smtp)
+
+En **Authentication → URL Configuration**, configura **Site URL** con el origen de producción. Agrega las URL exactas de retorno a **Redirect URLs**.
+
+- `https://<dominio-de-producción>/login`
+- `http://localhost:5173/login` para desarrollo
+- `http://localhost:4173/login` para preview
+
+La app pasa `/login` en el mismo origen desde el que se hizo el registro. En **Authentication → Email Templates → Confirm signup**, verifica que el enlace de la plantilla use `{{ .ConfirmationURL }}`. [URL de redirección](https://supabase.com/docs/guides/auth/redirect-urls) · [Plantillas de correo](https://supabase.com/docs/guides/auth/auth-email-templates)
+
+Prueba desde la app desplegada y desde local con dos direcciones nuevas bajo tu control. Comprueba que aparece «Revisa tu correo», que el inicio de sesión queda bloqueado y que el mensaje llega. Abre el enlace en el navegador donde hiciste el registro, verifica que vuelve a `/login` del entorno correcto y confirma en **Authentication → Users** que la cuenta ya tiene fecha de confirmación. Comprueba también el acceso con la cuenta confirmada y el mensaje al abrir un enlace vencido.
+
+Si el correo no llega, revisa primero los registros de **Auth** en Supabase y luego el estado del mensaje en el proveedor SMTP. Si el proveedor registra la entrega, revisa la carpeta de spam o cuarentena. Usa una dirección nueva para cada prueba de registro. [Diagnóstico de entrega](https://supabase.com/kb/troubleshooting/not-receiving-auth-emails-from-the-supabase-project-OFSNzw)
+
 ## Correo de recuperación de contraseña en Supabase
 
 En el proyecto de Supabase, abre **Authentication → Email Templates → Reset password**. Usa un asunto como «Código para recuperar tu contraseña» y publica este cuerpo HTML en el entorno correspondiente.
