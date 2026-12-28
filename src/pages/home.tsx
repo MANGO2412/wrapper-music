@@ -19,6 +19,7 @@ import { SongItem, SongItemSkeleton } from "@/components/catalog/song-item";
 import { AlbumItem, AlbumItemSkeleton } from "@/components/catalog/album-item";
 // Item de artista + su skeleton de carga.
 import { ArtistItem, ArtistItemSkeleton } from "@/components/catalog/artist-item";
+import { PlaybackDebugPanel } from "@/components/player/playback-debug-panel";
 import { Button } from "@/components/ui/button";
 import { useAuth } from "@/context/auth-context";
 import { parseFavoriteSongVideoId } from "@/service/auth";
@@ -42,6 +43,7 @@ export default function Home() {
   if (error && !catalog) {
     return (
       <main className="mx-auto flex w-full max-w-5xl flex-col items-start gap-4 p-6">
+        <PlaybackDebugPanel />
         <p role="alert">No se pudo cargar el catálogo de Inicio.</p>
         <Button variant="outline" onClick={retry}>Reintentar</Button>
       </main>
@@ -56,6 +58,7 @@ export default function Home() {
     // main: landmark de contenido principal (único del documento). max-w-5xl:
     // ancho del catálogo centrado; gap-8 separa las secciones entre sí.
     <main className="mx-auto flex w-full max-w-5xl flex-col gap-8 p-6">
+      <PlaybackDebugPanel />
       {/* Categoría 1: selección rápida de canciones. */}
       <CatalogSection title="Selección rápida">
         {/* Si hay datos → items reales; si no → skeletons de carga. */}

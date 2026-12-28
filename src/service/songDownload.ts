@@ -4,18 +4,37 @@ import { visitorDataService } from "./visitorData";
 
 const DEFAULT_THUMBNAIL_URL = "/song_300x300.png";
 
+async function readThumbnail(response: Response): Promise<Blob | undefined> {
+  if (response.status !== 200) {
+    await response.body?.cancel().catch(() => undefined);
+    return;
+  }
+  const image = await response.blob();
+  if (image.size && image.type.startsWith("image/")) return image;
+}
+
 export async function downloadThumbnail(thumbnailUrl: string | undefined, signal: AbortSignal): Promise<Blob> {
   const url = thumbnailUrl?.trim() || DEFAULT_THUMBNAIL_URL;
   const options: RequestInit = { signal, credentials: "omit" };
+  const large = url.replace("w60-h60", "w300-h300");
+  if (large !== url) {
+    try {
+      const image = await readThumbnail(await fetch(large, options));
+      if (image) return image;
+    } catch {
+      signal.throwIfAborted();
+    }
+  }
+
   try {
+    signal.throwIfAborted();
     let response = await fetch(url, options);
     if (response.status === 404 && url !== DEFAULT_THUMBNAIL_URL) {
+      await response.body?.cancel().catch(() => undefined);
       response = await fetch(DEFAULT_THUMBNAIL_URL, options);
     }
-    if (response.status === 200) {
-      const image = await response.blob();
-      if (image.size && image.type.startsWith("image/")) return image;
-    }
+    const image = await readThumbnail(response);
+    if (image) return image;
   } catch (error) {
     signal.throwIfAborted();
     throw new Error("No se pudo descargar la miniatura.", { cause: error });

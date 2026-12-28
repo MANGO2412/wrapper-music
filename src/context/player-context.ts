@@ -106,3 +106,5 @@ export interface PlayerContextValue {
 
 // Contexto interno (null = se usó usePlayer fuera del Provider).
 export const PlayerContext = createContext<PlayerContextValue | null>(null);
+
+export const PlaybackDebugContext = createContext<readonly string[] | null>(null);

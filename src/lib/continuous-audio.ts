@@ -1,5 +1,6 @@
 import type { PlaylistItem } from "@/interface/songPlaylist";
 import type { Song } from "@/interface/song";
+import { isTransientPlaybackError, PlaybackHttpError } from "@/lib/playback-request";
 
 const AAC_MP4 = 'audio/mp4; codecs="mp4a.40.2"';
 const MAX_TRACK_BYTES = 16 * 1024 * 1024;
@@ -31,8 +32,7 @@ interface PreparedAudio {
 }
 
 export function supportsContinuousAudio() {
-  return __CONTINUOUS_AUDIO_BUILD__ &&
-    new URLSearchParams(window.location.search).get("continuousPlayback") !== "0" &&
+  return new URLSearchParams(window.location.search).get("continuousPlayback") !== "0" &&
     typeof MediaSource !== "undefined" && typeof AbortSignal.any === "function" &&
     MediaSource.isTypeSupported(AAC_MP4);
 }
@@ -78,7 +78,11 @@ function readFragmentedMp4(song: Song, bytes: Uint8Array<ArrayBuffer>): Prepared
 
 async function fetchTrack(url: string, signal: AbortSignal) {
   const response = await fetch(url, { signal: AbortSignal.any([signal, AbortSignal.timeout(20_000)]) });
-  if (!response.ok || !response.body || Number(response.headers.get("Content-Length")) > MAX_TRACK_BYTES) {
+  if (!response.ok) {
+    await response.body?.cancel();
+    throw new PlaybackHttpError(response.status);
+  }
+  if (!response.body || Number(response.headers.get("Content-Length")) > MAX_TRACK_BYTES) {
     await response.body?.cancel();
     throw new Error("Could not buffer the audio track");
   }
@@ -155,7 +159,7 @@ export class ContinuousAudio {
   private readonly controller = new AbortController();
   private buffer: SourceBuffer | null = null;
   private readonly ranges: AudioTrackRange[] = [];
-  private readonly prefetched = new Map<number, Promise<PreparedAudio | null>>();
+  private readonly prefetched = new Map<number, Promise<PreparedAudio | { error: unknown }>>();
   private pending: { audio: PreparedAudio; fragment: number } | undefined;
   private retainedStart = 0;
   readonly url = URL.createObjectURL(this.source);
@@ -192,9 +196,14 @@ export class ContinuousAudio {
     return false;
   }
 
-  prefetch(offset: number, song: Song, resolve: () => Promise<string>) {
+  prefetch(offset: number, song: Song, resolve: () => Promise<string>, onRetry: (error: unknown) => void) {
     if (this.prefetched.has(offset)) return;
-    const task = resolve().then((url) => this.prepare(song, url)).catch(() => null);
+    const prepare = () => resolve().then((url) => this.prepare(song, url));
+    const task = prepare().catch((error: unknown) => {
+      if (this.controller.signal.aborted || !isTransientPlaybackError(error)) throw error;
+      onRetry(error);
+      return prepare();
+    }).catch((error: unknown) => ({ error }));
     this.prefetched.set(offset, task);
   }
 
@@ -202,6 +211,7 @@ export class ContinuousAudio {
     const audio = await this.prefetched.get(offset);
     this.prefetched.delete(offset);
     if (!audio) throw new Error("Could not prefetch the next audio track");
+    if ("error" in audio) throw audio.error;
     return this.appendPrepared(audio, time);
   }
 

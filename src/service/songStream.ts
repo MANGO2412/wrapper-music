@@ -1,4 +1,6 @@
 import type { SongStream } from "@/interface/songStream";
+import { URL_API_PIXIS } from "@/lib/initialValue";
+import { isTransientPlaybackError, PlaybackHttpError, playbackErrorLabel } from "@/lib/playback-request";
 
 import { pixisHttp } from "./pixisHttp";
 
@@ -26,19 +28,30 @@ export async function getSongStream({
   );
 
   if (response.status < 200 || response.status >= 300) {
-    throw new Error(
-      `Error fetching song stream: ${response.status} ${response.statusText}`,
-    );
+    throw new PlaybackHttpError(response.status);
   }
 
   // Serializer: la respuesta JSON se tipa con la interfaz SongStream.
-  return JSON.parse(response.data) as SongStream;
+  const stream = JSON.parse(response.data) as SongStream;
+  if (!import.meta.env.DEV || typeof stream?.url !== "string") return stream;
+
+  const api = new URL(URL_API_PIXIS);
+  let audio: URL;
+  try {
+    audio = new URL(stream.url);
+  } catch {
+    return stream;
+  }
+  const path = `${api.pathname.replace(/\/?$/, "/")}song/stream/${videoid}`;
+  if (audio.origin !== api.origin || audio.pathname !== path) return stream;
+
+  return { ...stream, url: new URL(`/api/pixis/v1/song/stream/${videoid}${audio.search}`, window.location.origin).href };
 }
 
 export async function getSongPlaybackFailure(
   url: URL,
   signal: AbortSignal,
-): Promise<"age_restricted" | "transient" | "unavailable"> {
+): Promise<{ kind: "age_restricted" | "transient" | "unavailable"; detail: string }> {
   const request = new AbortController();
   const abort = () => request.abort();
   signal.addEventListener("abort", abort, { once: true });
@@ -50,16 +63,19 @@ export async function getSongPlaybackFailure(
       signal: request.signal,
     });
     if (response.status === 404) {
-      const body: unknown = await response.json();
+      const body: unknown = await response.json().catch(() => undefined);
       if (body && typeof body === "object" && "code" in body && body.code === "SONG_AGE_RESTRICTED") {
-        return "age_restricted";
+        return { kind: "age_restricted", detail: "HTTP 404" };
       }
-      return "unavailable";
+      return { kind: "unavailable", detail: "HTTP 404" };
     }
     await response.body?.cancel();
-    return response.ok || response.status >= 500 ? "transient" : "unavailable";
-  } catch {
-    return "transient";
+    return {
+      kind: response.ok || isTransientPlaybackError(new PlaybackHttpError(response.status)) ? "transient" : "unavailable",
+      detail: `HTTP ${response.status}`,
+    };
+  } catch (error) {
+    return { kind: "transient", detail: request.signal.aborted && !signal.aborted ? "TimeoutError" : playbackErrorLabel(error) };
   } finally {
     window.clearTimeout(deadline);
     signal.removeEventListener("abort", abort);

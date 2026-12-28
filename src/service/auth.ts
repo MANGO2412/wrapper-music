@@ -68,10 +68,7 @@ export const authService = {
       },
     });
     if (error) throw error;
-    if (data.session) {
-      await auth.signOut({ scope: "local" });
-      throw new AuthInputError("El servicio no solicitó confirmar el correo. Inténtalo más tarde.");
-    }
+    return data.session ? "signed-in" : "confirmation-required";
   },
 
   async signOut() {

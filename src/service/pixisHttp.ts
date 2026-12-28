@@ -4,8 +4,8 @@ import { URL_API_PIXIS } from "@/lib/initialValue";
 import { createPixisResponseCache } from "./pixisHttpCache";
 import { visitorDataService } from "./visitorData";
 
-const useLocalProxy = (import.meta.env.DEV || import.meta.env.MODE === "preview") &&
-  globalThis.location?.protocol === "https:";
+const useLocalProxy = import.meta.env.DEV ||
+  (import.meta.env.MODE === "preview" && globalThis.location?.protocol === "https:");
 
 export const pixisHttp = axios.create({
   baseURL: useLocalProxy ? "/api/pixis/v1/" : URL_API_PIXIS,

@@ -16,7 +16,7 @@ export default function RegisterPage() {
       errorTitle="No se pudo completar el registro"
       onSubmit={async (fields) => {
         const username = String(fields.get("username") ?? "");
-        await authService.register({
+        const result = await authService.register({
           username,
           avatarUrl: generateAvatarUrl(username),
           email: String(fields.get("email") ?? ""),
@@ -24,7 +24,7 @@ export default function RegisterPage() {
           confirmation: String(fields.get("confirmation") ?? ""),
           age: Number(fields.get("age")),
         });
-        navigate("/confirm-email", { replace: true });
+        navigate(result === "signed-in" ? "/home" : "/confirm-email", { replace: true });
       }}
       alternate={{ prompt: "¿Ya tienes cuenta?", label: "Inicia sesión", to: "/login" }}
       backFallback="/login"

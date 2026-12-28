@@ -45,7 +45,7 @@ const visitorDataProxy: Plugin = {
   },
 }
 
-export default defineConfig(({ command, mode }) => {
+export default defineConfig(({ mode }) => {
 
   // Cargar variables de entorno
   const env = loadEnv(mode, process.cwd(), '')
@@ -55,14 +55,14 @@ export default defineConfig(({ command, mode }) => {
   // Validar variable
   if (!URL_API_PIXIS) {
     throw new Error(
-      'VITE_URL_API_PIXIS no está definida en el archivo .env'
+      'VITE_PROXY_API_REST no está definida en el archivo .env'
     )
   }
 
+  const apiUrl = new URL(URL_API_PIXIS)
+  const apiPath = apiUrl.pathname.replace(/\/?$/, '/')
+
   return {
-    define: {
-      __CONTINUOUS_AUDIO_BUILD__: JSON.stringify(command === 'build'),
-    },
     server: {
       allowedHosts: true,
 
@@ -70,10 +70,10 @@ export default defineConfig(({ command, mode }) => {
 
       proxy: {
         '^/api/pixis/v1/': {
-          target: new URL(URL_API_PIXIS).origin,
+          target: apiUrl.origin,
           changeOrigin: true,
           rewrite: (path) =>
-            path.replace(/^\/api\/pixis/, ''),
+            path.replace(/^\/api\/pixis\/v1\//, () => apiPath),
         },
       },
     },
